@@ -7,7 +7,8 @@ const validate = (req, res, next) => {
 
     if (!errors.isEmpty()) {
         const messages = errors.array().map(error => ({
-            field: error.param,
+            // express-validator 7 names the field `path`; older versions used `param`.
+            field: error.path ?? error.param,
             message: error.msg
         }));
 

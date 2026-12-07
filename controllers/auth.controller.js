@@ -1,7 +1,7 @@
 
 const { randomUUID } = require('crypto');
 const mongoose = require('mongoose');
-const { registerUser } = require('../services/user.registration.service.js');
+const { registerUser, DuplicateFieldError } = require('../services/user.registration.service.js');
 const {
   createSessionForUser,
   rotateRefreshSession,
@@ -24,6 +24,23 @@ const getRequestSessionMeta = (req) => ({
   ipAddress: String(req.headers['x-forwarded-for'] || req.ip || req.socket?.remoteAddress || '').split(',')[0].trim(),
 });
 
+const DUPLICATE_FIELD_MESSAGES = {
+  username: 'Username already taken',
+  email: 'Email already registered',
+};
+
+// Which unique registration field a failed registration collided on, or null.
+// Covers the service's own pre-checks and Mongo duplicate-key errors (code 11000),
+// which can still happen on a race or on the username index; keyPattern names the index.
+function getDuplicateRegistrationField(err) {
+  if (err instanceof DuplicateFieldError) return err.field;
+  if (err?.code === 11000) {
+    const field = Object.keys(err.keyPattern || err.keyValue || {})[0];
+    if (field in DUPLICATE_FIELD_MESSAGES) return field;
+  }
+  return null;
+}
+
 const register = async (req, res) => {
     try {
         const { name, username, email, password } = req.body;
@@ -44,10 +61,17 @@ const register = async (req, res) => {
             sendVerificationEmail(user.email, user.name, verificationToken).catch(() => null);
         }
     } catch (err) {
-        console.error('Register controller error:', err);
-        if (['Email already in use', 'Email already registered'].includes(err.message)) {
-            return res.status(400).json({ error: err.message });
+        const duplicateField = getDuplicateRegistrationField(err);
+        if (duplicateField) {
+            const message = DUPLICATE_FIELD_MESSAGES[duplicateField];
+            return res.status(409).json({
+                success: false,
+                message,
+                errors: [{ field: duplicateField, message }],
+            });
         }
+
+        console.error('Register controller error:', err);
 
         return res.status(500).json({ error: err.message });
     }

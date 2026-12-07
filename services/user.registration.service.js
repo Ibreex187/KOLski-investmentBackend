@@ -6,17 +6,27 @@ const { createSessionForUser } = require('./auth.service.js');
 
 const EMAIL_VERIFICATION_TOKEN_TTL_HOURS = Number(process.env.EMAIL_VERIFICATION_TOKEN_TTL_HOURS || 24);
 
+// Thrown when a unique registration field is already taken. `field` names it so the
+// controller can answer 409 with a field-level error, without matching message text.
+class DuplicateFieldError extends Error {
+  constructor(field) {
+    super(`Duplicate ${field}`);
+    this.name = 'DuplicateFieldError';
+    this.field = field;
+  }
+}
+
 async function registerUser({ name, username, email, password }) {
   const normalizedEmail = String(email || '').trim().toLowerCase();
 
   const alreadyRegistered = await EmailRegistryModel.findOne({ email: normalizedEmail });
   if (alreadyRegistered) {
-    throw new Error('Email already registered');
+    throw new DuplicateFieldError('email');
   }
 
   const existingUser = await UserModel.findOne({ email: normalizedEmail });
   if (existingUser) {
-    throw new Error('Email already in use');
+    throw new DuplicateFieldError('email');
   }
 
   const emailVerificationToken = randomUUID();
@@ -43,4 +53,4 @@ async function registerUser({ name, username, email, password }) {
   };
 }
 
-module.exports = { registerUser };
+module.exports = { registerUser, DuplicateFieldError };

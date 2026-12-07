@@ -1,0 +1,109 @@
+// POST /api/v1/register error responses, against a real (in-memory) MongoDB so the
+// unique indexes behind the duplicate checks are genuine.
+
+jest.mock('../utils/mailer', () => ({
+  sendWelcomeEmail: jest.fn().mockResolvedValue(null),
+  sendVerificationEmail: jest.fn().mockResolvedValue(null),
+  sendOtpEmail: jest.fn().mockResolvedValue(null),
+  sendNotificationEmail: jest.fn().mockResolvedValue(null),
+}));
+
+const {
+  startMemoryMongo,
+  stopMemoryMongo,
+  resetCollections,
+} = require('./helpers/memory.mongo');
+
+const UserModel = require('../models/user.model');
+const SessionModel = require('../models/session.model');
+const EmailRegistryModel = require('../models/email.registry.model');
+
+jest.setTimeout(120000);
+
+const PATH = '/api/v1/register';
+let app;
+let request;
+
+const validUser = (overrides = {}) => ({
+  name: 'Test User',
+  username: 'testuser1',
+  email: 'test.user@example.com',
+  password: 'password123',
+  ...overrides,
+});
+
+beforeAll(async () => {
+  await startMemoryMongo();
+  await Promise.all([UserModel.init(), EmailRegistryModel.init()]);
+  request = require('supertest');
+  app = require('../app');
+});
+
+afterAll(async () => {
+  await stopMemoryMongo();
+});
+
+beforeEach(async () => {
+  await resetCollections();
+  await Promise.all([
+    UserModel.deleteMany({}),
+    SessionModel.deleteMany({}),
+    EmailRegistryModel.deleteMany({}),
+  ]);
+});
+
+describe('POST /api/v1/register', () => {
+  it('registers a valid user', async () => {
+    const res = await request(app).post(PATH).send(validUser());
+
+    expect(res.statusCode).toBe(201);
+    expect(res.body.success).toBe(true);
+  });
+
+  it('names the field in every validation error', async () => {
+    const res = await request(app).post(PATH).send({});
+
+    expect(res.statusCode).toBe(400);
+    expect(res.body.errors.length).toBeGreaterThan(0);
+    res.body.errors.forEach((error) => expect(error.field).toEqual(expect.any(String)));
+  });
+
+  it('rejects a non-alphanumeric username with a 400 on the username field', async () => {
+    const res = await request(app).post(PATH).send(validUser({ username: 'john_doe' }));
+
+    expect(res.statusCode).toBe(400);
+    expect(res.body).toMatchObject({ success: false, message: 'Validation failed' });
+    expect(res.body.errors).toContainEqual({ field: 'username', message: 'Username must be alphanumeric' });
+    expect(res.body.errors.every((error) => error.field === 'username')).toBe(true);
+  });
+
+  it('returns 409 for a duplicate username', async () => {
+    await request(app).post(PATH).send(validUser()).expect(201);
+
+    const res = await request(app)
+      .post(PATH)
+      .send(validUser({ email: 'someone.else@example.com' }));
+
+    expect(res.statusCode).toBe(409);
+    expect(res.body).toEqual({
+      success: false,
+      message: 'Username already taken',
+      errors: [{ field: 'username', message: 'Username already taken' }],
+    });
+  });
+
+  it('returns 409 for a duplicate email', async () => {
+    await request(app).post(PATH).send(validUser()).expect(201);
+
+    const res = await request(app)
+      .post(PATH)
+      .send(validUser({ username: 'otheruser2' }));
+
+    expect(res.statusCode).toBe(409);
+    expect(res.body).toEqual({
+      success: false,
+      message: 'Email already registered',
+      errors: [{ field: 'email', message: 'Email already registered' }],
+    });
+  });
+});
