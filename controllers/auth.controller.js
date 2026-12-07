@@ -24,6 +24,12 @@ const getRequestSessionMeta = (req) => ({
   ipAddress: String(req.headers['x-forwarded-for'] || req.ip || req.socket?.remoteAddress || '').split(',')[0].trim(),
 });
 
+// Email is sent after the response, so a failure must not fail the request, but it must
+// still show up in the runtime logs. Logs the message only, never the transport config.
+const logEmailFailure = (err) => {
+  console.error('Email send failed:', err?.message || err);
+};
+
 const DUPLICATE_FIELD_MESSAGES = {
   username: 'Username already taken',
   email: 'Email already registered',
@@ -55,10 +61,10 @@ const register = async (req, res) => {
             user,
         });
 
-        sendWelcomeEmail(user.email, user.name, user.username).catch(() => null);
+        sendWelcomeEmail(user.email, user.name, user.username).catch(logEmailFailure);
 
         if (!user.isVerified && verificationToken) {
-            sendVerificationEmail(user.email, user.name, verificationToken).catch(() => null);
+            sendVerificationEmail(user.email, user.name, verificationToken).catch(logEmailFailure);
         }
     } catch (err) {
         const duplicateField = getDuplicateRegistrationField(err);

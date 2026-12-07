@@ -5,6 +5,10 @@ const { promisify } = require('util');
 
 const renderFile = promisify(ejs.renderFile);
 
+function isProductionEnvironment() {
+  return Boolean(process.env.VERCEL) || process.env.NODE_ENV === 'production';
+}
+
 async function createTransporter() {
   const hasSmtpConfig = process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS;
 
@@ -21,6 +25,12 @@ async function createTransporter() {
         },
       })
     };
+  }
+
+  // Ethereal is a throwaway test inbox: fine locally, but in production it would silently
+  // "deliver" real users' mail to nowhere. Fail loudly instead.
+  if (isProductionEnvironment()) {
+    throw new Error('SMTP is not configured: set SMTP_HOST, SMTP_USER and SMTP_PASS');
   }
 
   const testAccount = await nodemailer.createTestAccount();
@@ -108,6 +118,9 @@ async function sendVerificationEmail(to, name, token) {
 
   const { transporter, hasSmtpConfig } = await createTransporter();
   const fromAddress = process.env.FROM_EMAIL || process.env.SMTP_USER || 'no-reply@example.com';
+  if (!process.env.CLIENT_BASE_URL && isProductionEnvironment()) {
+    console.warn('CLIENT_BASE_URL is not set: verification links will point at http://localhost:3000');
+  }
   const clientBaseUrl = (process.env.CLIENT_BASE_URL || 'http://localhost:3000').replace(/\/$/, '');
   const verifyUrl = `${clientBaseUrl}/verify-email?token=${encodeURIComponent(token)}`;
 

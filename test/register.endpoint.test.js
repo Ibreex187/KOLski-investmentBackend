@@ -60,6 +60,24 @@ describe('POST /api/v1/register', () => {
     expect(res.body.success).toBe(true);
   });
 
+  it('still registers (201) when email sending fails, and logs the failure', async () => {
+    const mailer = require('../utils/mailer');
+    mailer.sendWelcomeEmail.mockRejectedValueOnce(new Error('SMTP is not configured'));
+    mailer.sendVerificationEmail.mockRejectedValueOnce(new Error('SMTP is not configured'));
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      const res = await request(app).post(PATH).send(validUser());
+      await new Promise((resolve) => setImmediate(resolve));
+
+      expect(res.statusCode).toBe(201);
+      expect(consoleError).toHaveBeenCalledWith('Email send failed:', 'SMTP is not configured');
+      expect(consoleError.mock.calls.filter(([label]) => label === 'Email send failed:')).toHaveLength(2);
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
   it('names the field in every validation error', async () => {
     const res = await request(app).post(PATH).send({});
 
