@@ -19,6 +19,8 @@ const {
 const { reconcilePortfolioState } = require('../services/reconciliation.service');
 const { success, error } = require('../utils/response');
 const { buildCreatedAtFilter } = require('../utils/date.range');
+const { logEmailFailure } = require('../utils/email.log');
+const { runAfterResponse } = require('../utils/background');
 
 const isTestDbUnavailable = () => process.env.NODE_ENV === 'test' && mongoose.connection.readyState !== 1;
 
@@ -363,7 +365,7 @@ async function sendTradeEmail({ userId, title, message }) {
     }
   } catch (e) {
     // Log but do not block response
-    require('../utils/email.log').logEmailFailure(e);
+    logEmailFailure(e);
   }
 }
 
@@ -407,11 +409,12 @@ async function buyStock(req, res) {
     });
 
     if (!result.duplicate) {
-      await sendTradeEmail({
+      // After the response (kept alive on Vercel), so a slow mail server never delays a trade.
+      runAfterResponse(sendTradeEmail({
         userId: req.user._id,
         title: 'Stock Purchase Confirmation',
         message: `You have successfully purchased ${result.shares} shares of ${result.symbol} at ${result.price}.`,
-      });
+      }), logEmailFailure);
       await createInAppNotification({
         userId: req.user._id,
         type: 'trade',
@@ -444,11 +447,11 @@ async function sellStock(req, res) {
     });
 
     if (!result.duplicate) {
-      await sendTradeEmail({
+      runAfterResponse(sendTradeEmail({
         userId: req.user._id,
         title: 'Stock Sale Confirmation',
         message: `You have successfully sold ${result.shares} shares of ${result.symbol} at ${result.price}.`,
-      });
+      }), logEmailFailure);
       await createInAppNotification({
         userId: req.user._id,
         type: 'trade',

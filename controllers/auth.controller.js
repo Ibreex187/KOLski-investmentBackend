@@ -11,11 +11,12 @@ const {
   listActiveSessionsForUser,
 } = require('../services/auth.service.js');
 const { sendWelcomeEmail, sendVerificationEmail } = require('../utils/mailer.js');
-// Registration emails are sent after the response, so a failure must not fail the request,
-// but it must still show up in the runtime logs (never with credentials).
+// Email failures must not fail the request, but must show up in the runtime logs
+// (never with credentials).
 const { logEmailFailure } = require('../utils/email.log.js');
+const { runAfterResponse } = require('../utils/background.js');
 const UserModel = require('../models/user.model.js');
-const { issueOtp, verifyOtp, OTP_EXPIRY_MINUTES } = require('../services/otp.service.js');
+const { issueOtp, verifyOtp, OTP_EXPIRY_MINUTES, OTP_FAILURE } = require('../services/otp.service.js');
 const jwt = require('jsonwebtoken');
 
 const FORGOT_PASSWORD_RESET_TOKEN_TTL_MINUTES = Number(process.env.FORGOT_PASSWORD_RESET_TOKEN_TTL_MINUTES || 15);
@@ -49,7 +50,21 @@ const register = async (req, res) => {
         const { name, username, email, password } = req.body;
         const { token, refreshToken, user, verificationToken } = await registerUser({ name, username, email, password });
 
-        res.status(201).json({
+        // The verification email is needed to log in, so it is sent before responding: on
+        // Vercel an un-awaited send can be frozen with the function and never go out. A
+        // failure is logged but does not fail the registration; the user can resend it.
+        if (!user.isVerified && verificationToken) {
+            try {
+                await sendVerificationEmail(user.email, user.name, verificationToken);
+            } catch (emailError) {
+                logEmailFailure(emailError);
+            }
+        }
+
+        // The welcome email is a courtesy: send it after the response, kept alive on Vercel.
+        runAfterResponse(sendWelcomeEmail(user.email, user.name, user.username), logEmailFailure);
+
+        return res.status(201).json({
             success: true,
             message: 'Registration successful. Please verify your email before logging in.',
             requiresEmailVerification: !user.isVerified,
@@ -57,12 +72,6 @@ const register = async (req, res) => {
             refreshToken,
             user,
         });
-
-        sendWelcomeEmail(user.email, user.name, user.username).catch(logEmailFailure);
-
-        if (!user.isVerified && verificationToken) {
-            sendVerificationEmail(user.email, user.name, verificationToken).catch(logEmailFailure);
-        }
     } catch (err) {
         const duplicateField = getDuplicateRegistrationField(err);
         if (duplicateField) {
@@ -383,6 +392,14 @@ const verifyForgotPasswordotp = async (req, res) => {
         });
 
         if (!foundUser || !otpVerification.valid) {
+            // Server-side only: the reason, never the submitted code or the email address.
+            console.warn('Forgot-password OTP verification failed:', {
+                reason: foundUser ? otpVerification.reason : OTP_FAILURE.NOT_FOUND,
+                ...(foundUser ? { userId: String(foundUser._id) } : { account: 'not_found' }),
+                ...(otpVerification.attempts !== undefined
+                    ? { attempts: otpVerification.attempts, maxAttempts: otpVerification.maxAttempts }
+                    : {}),
+            });
             return res.status(400).json({
                 success: false,
                 message: 'Invalid OTP or email'
