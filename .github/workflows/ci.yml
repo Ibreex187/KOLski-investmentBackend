@@ -45,4 +45,4 @@ jobs:
       # in-memory MongoDB instance, and high worker parallelism was observed locally to
       # cause severe memory contention and slow/flaky runs (see project history).
       - name: Run tests
-        run: npx jest --maxWorkers=2
+        run: npm test -- --maxWorkers=2
