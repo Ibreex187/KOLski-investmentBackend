@@ -134,6 +134,20 @@ describe('POST /api/v1/register', () => {
     expect(res.body.errors.every((error) => error.field === 'username')).toBe(true);
   });
 
+  it.each(['A', '  B  '])('rejects a name shorter than 2 characters after trimming (%j)', async (name) => {
+    const res = await request(app).post(PATH).send(validUser({ name }));
+
+    expect(res.statusCode).toBe(400);
+    expect(res.body.errors).toEqual([{ field: 'name', message: 'Name must be at least 2 characters' }]);
+  });
+
+  it('accepts a 2-character name and stores it trimmed', async () => {
+    await request(app).post(PATH).send(validUser({ name: '  Al  ' })).expect(201);
+
+    const saved = await UserModel.findOne({ email: validUser().email });
+    expect(saved.name).toBe('Al');
+  });
+
   it('returns 409 for a duplicate username', async () => {
     await request(app).post(PATH).send(validUser()).expect(201);
 

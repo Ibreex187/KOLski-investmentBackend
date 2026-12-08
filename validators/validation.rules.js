@@ -4,7 +4,9 @@ const { body, param } = require('express-validator');
 const registerValidation = [
   body('name')
     .trim()
-    .notEmpty().withMessage('Name is required'),
+    .notEmpty().withMessage('Name is required')
+    .bail()
+    .isLength({ min: 2 }).withMessage('Name must be at least 2 characters'),
   body('username')
     .trim()
     .notEmpty().withMessage('Username is required')
