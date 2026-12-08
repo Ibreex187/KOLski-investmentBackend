@@ -63,15 +63,15 @@ async function sendWelcomeEmail(to, name, username = '') {
     console.error('EJS render failed, falling back to default HTML:', err.message);
     htmlBody = `
       <p>Hi ${name || username || 'there'},</p>
-      <p>Welcome to Kols Investment! Your account has been successfully created.</p>
-      <p>— The Kols Investment Team</p>
+      <p>Welcome to KOLski! Your account has been successfully created.</p>
+      <p>— The KOLski Team</p>
     `;
   }
 
   const mailOptions = {
     from: fromAddress,
     to,
-    subject: 'Welcome to Kols Investment — Account Created',
+    subject: 'Welcome to KOLski — Account Created',
     html: htmlBody,
   };
 
@@ -93,7 +93,7 @@ async function sendOtpEmail(to, name, otp, context = 'verification') {
   const mailOptions = {
     from: fromAddress,
     to,
-    subject: 'Your Kols Investment OTP Code',
+    subject: 'Your KOLski OTP Code',
     html: `
       <p>Hi ${name || 'there'},</p>
       <p>Your OTP for ${context} is:</p>
@@ -127,7 +127,7 @@ async function sendVerificationEmail(to, name, token) {
   const mailOptions = {
     from: fromAddress,
     to,
-    subject: 'Verify your Kols Investment email',
+    subject: 'Verify your KOLski email',
     html: `
       <p>Hi ${name || 'there'},</p>
       <p>Please verify your email address to complete your account setup.</p>
@@ -156,11 +156,11 @@ async function sendNotificationEmail({ to, name, title, message }) {
   const mailOptions = {
     from: fromAddress,
     to,
-    subject: title || 'Kols Investment Notification',
+    subject: title || 'KOLski Notification',
     html: `
       <p>Hi ${name || 'there'},</p>
       <p>${message || 'You have a new notification.'}</p>
-      <p>— Kols Investment Team</p>
+      <p>— KOLski Team</p>
     `,
   };
 

@@ -8,7 +8,12 @@ jest.mock('nodemailer', () => ({
 }));
 
 const nodemailer = require('nodemailer');
-const { sendVerificationEmail, sendWelcomeEmail } = require('../utils/mailer');
+const {
+  sendVerificationEmail,
+  sendWelcomeEmail,
+  sendOtpEmail,
+  sendNotificationEmail,
+} = require('../utils/mailer');
 
 const ENV_KEYS = ['VERCEL', 'NODE_ENV', 'SMTP_HOST', 'SMTP_USER', 'SMTP_PASS', 'CLIENT_BASE_URL'];
 const originalEnv = Object.fromEntries(ENV_KEYS.map((key) => [key, process.env[key]]));
@@ -104,5 +109,40 @@ describe('CLIENT_BASE_URL', () => {
     await sendVerificationEmail('user@example.com', 'User', 'token-1');
 
     expect(console.warn).not.toHaveBeenCalled();
+  });
+});
+
+describe('product name in emails', () => {
+  const smtp = { SMTP_HOST: 'smtp.example.com', SMTP_USER: 'mailer', SMTP_PASS: 'secret', NODE_ENV: 'development' };
+
+  beforeEach(() => {
+    Object.assign(process.env, smtp);
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    console.error.mockRestore();
+  });
+
+  it.each([
+    ['welcome', () => sendWelcomeEmail('user@example.com', 'User'), 'Welcome to KOLski — Account Created'],
+    ['verification', () => sendVerificationEmail('user@example.com', 'User', 'token-1'), 'Verify your KOLski email'],
+    ['one-time code', () => sendOtpEmail('user@example.com', 'User', '123456'), 'Your KOLski OTP Code'],
+    ['notification', () => sendNotificationEmail({ to: 'user@example.com', name: 'User', message: 'Hi' }), 'KOLski Notification'],
+  ])('uses KOLski in the %s email', async (_label, send, subject) => {
+    await send();
+
+    const mail = sendMail.mock.calls[0][0];
+    expect(mail.subject).toBe(subject);
+    expect(`${mail.subject} ${mail.html}`).not.toMatch(/Kols Investment/i);
+  });
+
+  it('signs the welcome and notification emails as the KOLski team', async () => {
+    await sendWelcomeEmail('user@example.com', 'User');
+    await sendNotificationEmail({ to: 'user@example.com', name: 'User', message: 'Hi' });
+
+    expect(sendMail.mock.calls[0][0].html).toContain('Welcome to KOLski!');
+    expect(sendMail.mock.calls[0][0].html).toContain('The KOLski Team');
+    expect(sendMail.mock.calls[1][0].html).toContain('KOLski Team');
   });
 });
