@@ -89,6 +89,9 @@ const verifyRefreshToken = (token) => {
 
 module.exports = {
     resolveJwtSecrets,
+    // The validated access-token secret, for other short-lived tokens signed with it
+    // (e.g. the forgot-password reset token). Never read process.env.JWT_SECRET directly.
+    ACCESS_TOKEN_SECRET,
     ACCESS_TOKEN_TTL,
     REFRESH_TOKEN_TTL,
     generateAccessToken,

@@ -18,6 +18,7 @@ const { runAfterResponse } = require('../utils/background.js');
 const UserModel = require('../models/user.model.js');
 const { issueOtp, verifyOtp, OTP_EXPIRY_MINUTES, OTP_FAILURE } = require('../services/otp.service.js');
 const jwt = require('jsonwebtoken');
+const { ACCESS_TOKEN_SECRET } = require('../utils/jwt.js');
 
 const FORGOT_PASSWORD_RESET_TOKEN_TTL_MINUTES = Number(process.env.FORGOT_PASSWORD_RESET_TOKEN_TTL_MINUTES || 15);
 const EMAIL_VERIFICATION_TOKEN_TTL_HOURS = Number(process.env.EMAIL_VERIFICATION_TOKEN_TTL_HOURS || 24);
@@ -412,7 +413,7 @@ const verifyForgotPasswordotp = async (req, res) => {
                 email: foundUser.email,
                 purpose: 'forgot_password_reset'
             },
-            process.env.JWT_SECRET,
+            ACCESS_TOKEN_SECRET,
             { expiresIn: `${FORGOT_PASSWORD_RESET_TOKEN_TTL_MINUTES}m` }
         );
 
@@ -445,7 +446,7 @@ const resetForgotPassword = async (req, res) => {
 
         let decodedToken;
         try {
-            decodedToken = jwt.verify(resetToken, process.env.JWT_SECRET);
+            decodedToken = jwt.verify(resetToken, ACCESS_TOKEN_SECRET);
         } catch (error) {
             return res.status(400).json({
                 success: false,
