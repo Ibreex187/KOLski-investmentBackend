@@ -14,6 +14,8 @@ const getRequestSessionMeta = (req) => ({
 async function demoLogin(req, res) {
   try {
     const user = await ensureDemoAccount();
+    // Saved by createSessionForUser along with the new refresh state, like a normal login.
+    user.lastLogin = new Date();
     const session = await createSessionForUser(user, getRequestSessionMeta(req));
 
     return res.json({

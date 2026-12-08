@@ -22,6 +22,7 @@ function sanitizeUser(user) {
     role: user.role,
     isVerified: user.isVerified,
     isDemo: Boolean(user.isDemo),
+    lastLogin: user.lastLogin ? new Date(user.lastLogin) : null,
   };
 }
 

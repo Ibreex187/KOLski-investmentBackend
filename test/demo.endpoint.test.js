@@ -56,6 +56,19 @@ describe('POST /api/v1/demo/login', () => {
     expect(me.body.data).toMatchObject({ email: demoService.DEMO_EMAIL, isDemo: true });
   });
 
+  it('records lastLogin on every demo login and returns it in the response and /me', async () => {
+    await request(app).post(PATH).expect(200);
+    await UserModel.updateOne({ email: demoService.DEMO_EMAIL }, { lastLogin: new Date('2025-01-01T00:00:00Z') });
+    const before = Date.now();
+
+    const login = await request(app).post(PATH);
+    const me = await request(app).get('/api/v1/me').set('Authorization', `Bearer ${login.body.token}`);
+
+    const loginLastLogin = new Date(login.body.user.lastLogin).getTime();
+    expect(loginLastLogin).toBeGreaterThanOrEqual(before - 1000);
+    expect(new Date(me.body.data.lastLogin).getTime()).toBe(loginLastLogin);
+  });
+
   it('never grants admin access', async () => {
     const login = await request(app).post(PATH);
 
