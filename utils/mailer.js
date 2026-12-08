@@ -1,9 +1,5 @@
 const nodemailer = require('nodemailer');
-const ejs = require('ejs');
-const path = require('path');
-const { promisify } = require('util');
-
-const renderFile = promisify(ejs.renderFile);
+const { BRAND, getClientBaseUrl, renderEmail } = require('./email.layout');
 
 function isProductionEnvironment() {
   return Boolean(process.env.VERCEL) || process.env.NODE_ENV === 'production';
@@ -48,34 +44,24 @@ async function createTransporter() {
   };
 }
 
-async function sendWelcomeEmail(to, name, username = '') {
+// Links in emails point at the client app. Missing in production means they would point
+// at localhost, which is worth a warning.
+function clientBaseUrlForLinks() {
+  if (!process.env.CLIENT_BASE_URL && isProductionEnvironment()) {
+    console.warn('CLIENT_BASE_URL is not set: email links will point at http://localhost:3000');
+  }
+  return getClientBaseUrl();
+}
+
+// Renders the branded layout (HTML and plain text) and sends it.
+async function sendBrandedEmail({ to, subject, heading, greetingName, blocks }) {
   if (!to) throw new Error('Missing recipient email');
 
   const { transporter, hasSmtpConfig } = await createTransporter();
-
   const fromAddress = process.env.FROM_EMAIL || process.env.SMTP_USER || 'no-reply@example.com';
+  const { html, text } = renderEmail({ heading, greetingName, blocks });
 
-  let htmlBody;
-  try {
-    const templatePath = path.join(__dirname, '..', 'middleware', 'views', 'welcomeMail.ejs');
-    htmlBody = await renderFile(templatePath, { name, username, supportEmail: process.env.SUPPORT_EMAIL });
-  } catch (err) {
-    console.error('EJS render failed, falling back to default HTML:', err.message);
-    htmlBody = `
-      <p>Hi ${name || username || 'there'},</p>
-      <p>Welcome to KOLski! Your account has been successfully created.</p>
-      <p>— The KOLski Team</p>
-    `;
-  }
-
-  const mailOptions = {
-    from: fromAddress,
-    to,
-    subject: 'Welcome to KOLski — Account Created',
-    html: htmlBody,
-  };
-
-  const info = await transporter.sendMail(mailOptions);
+  const info = await transporter.sendMail({ from: fromAddress, to, subject, html, text });
 
   if (!hasSmtpConfig) {
     console.log('Ethereal preview URL:', nodemailer.getTestMessageUrl(info));
@@ -84,93 +70,83 @@ async function sendWelcomeEmail(to, name, username = '') {
   return info;
 }
 
-async function sendOtpEmail(to, name, otp, context = 'verification') {
-  if (!to) throw new Error('Missing recipient email');
+async function sendWelcomeEmail(to, name, username = '') {
+  const clientBaseUrl = clientBaseUrlForLinks();
 
-  const { transporter, hasSmtpConfig } = await createTransporter();
-  const fromAddress = process.env.FROM_EMAIL || process.env.SMTP_USER || 'no-reply@example.com';
-
-  const mailOptions = {
-    from: fromAddress,
+  return sendBrandedEmail({
     to,
-    subject: 'Your KOLski OTP Code',
-    html: `
-      <p>Hi ${name || 'there'},</p>
-      <p>Your OTP for ${context} is:</p>
-      <h2 style="letter-spacing: 4px;">${otp}</h2>
-      <p>This code expires in ${process.env.OTP_EXPIRY_MINUTES || 10} minutes.</p>
-      <p>If you did not request this, please ignore this email.</p>
-    `,
-  };
+    subject: `Welcome to ${BRAND} — Account Created`,
+    heading: `Welcome to ${BRAND}`,
+    greetingName: name || username,
+    blocks: [
+      { type: 'paragraph', text: `Welcome to ${BRAND}! Your account has been successfully created.` },
+      {
+        type: 'paragraph',
+        text: 'Once your email is verified, request a deposit of virtual cash. When an admin approves it, you can start trading at live prices.',
+      },
+      { type: 'button', label: `Open ${BRAND}`, url: `${clientBaseUrl}/login` },
+    ],
+  });
+}
 
-  const info = await transporter.sendMail(mailOptions);
+// What the one-time code is for, in words, by the purpose the OTP service passes in.
+const OTP_PURPOSE_TEXT = {
+  verification: 'verifying your email',
+  forgot_password: 'resetting your password',
+  forgot_password_reset: 'resetting your password',
+};
 
-  if (!hasSmtpConfig) {
-    console.log('Ethereal preview URL:', nodemailer.getTestMessageUrl(info));
-  }
+async function sendOtpEmail(to, name, otp, context = 'verification') {
+  const purpose = OTP_PURPOSE_TEXT[context] || 'your request';
+  const minutes = process.env.OTP_EXPIRY_MINUTES || 10;
 
-  return info;
+  return sendBrandedEmail({
+    to,
+    subject: `Your ${BRAND} OTP Code`,
+    heading: 'Your one-time code',
+    greetingName: name,
+    blocks: [
+      { type: 'paragraph', text: `Use this code for ${purpose}:` },
+      { type: 'code', text: otp },
+      { type: 'note', text: `This code expires in ${minutes} minutes.` },
+      { type: 'note', text: 'If you did not request this, you can ignore this email.' },
+    ],
+  });
 }
 
 async function sendVerificationEmail(to, name, token) {
   if (!to) throw new Error('Missing recipient email');
   if (!token) throw new Error('Missing verification token');
 
-  const { transporter, hasSmtpConfig } = await createTransporter();
-  const fromAddress = process.env.FROM_EMAIL || process.env.SMTP_USER || 'no-reply@example.com';
-  if (!process.env.CLIENT_BASE_URL && isProductionEnvironment()) {
-    console.warn('CLIENT_BASE_URL is not set: verification links will point at http://localhost:3000');
-  }
-  const clientBaseUrl = (process.env.CLIENT_BASE_URL || 'http://localhost:3000').replace(/\/$/, '');
-  const verifyUrl = `${clientBaseUrl}/verify-email?token=${encodeURIComponent(token)}`;
+  const verifyUrl = `${clientBaseUrlForLinks()}/verify-email?token=${encodeURIComponent(token)}`;
 
-  const mailOptions = {
-    from: fromAddress,
+  return sendBrandedEmail({
     to,
-    subject: 'Verify your KOLski email',
-    html: `
-      <p>Hi ${name || 'there'},</p>
-      <p>Please verify your email address to complete your account setup.</p>
-      <p><a href="${verifyUrl}">Verify Email</a></p>
-      <p>If the button does not work, use this token:</p>
-      <h3>${token}</h3>
-      <p>This link may expire based on your server configuration.</p>
-    `,
-  };
-
-  const info = await transporter.sendMail(mailOptions);
-
-  if (!hasSmtpConfig) {
-    console.log('Ethereal preview URL:', nodemailer.getTestMessageUrl(info));
-  }
-
-  return info;
+    subject: `Verify your ${BRAND} email`,
+    heading: 'Verify your email address',
+    greetingName: name,
+    blocks: [
+      { type: 'paragraph', text: 'Please verify your email address to finish setting up your account.' },
+      { type: 'button', label: 'Verify email', url: verifyUrl },
+      { type: 'link', label: 'If the button does not work, open this link:', url: verifyUrl, htmlOnly: true },
+      { type: 'note', text: `Or enter this token on the verification page: ${token}` },
+    ],
+  });
 }
 
 async function sendNotificationEmail({ to, name, title, message }) {
-  if (!to) throw new Error('Missing recipient email');
+  const heading = title || `${BRAND} Notification`;
 
-  const { transporter, hasSmtpConfig } = await createTransporter();
-  const fromAddress = process.env.FROM_EMAIL || process.env.SMTP_USER || 'no-reply@example.com';
-
-  const mailOptions = {
-    from: fromAddress,
+  return sendBrandedEmail({
     to,
-    subject: title || 'KOLski Notification',
-    html: `
-      <p>Hi ${name || 'there'},</p>
-      <p>${message || 'You have a new notification.'}</p>
-      <p>— KOLski Team</p>
-    `,
-  };
-
-  const info = await transporter.sendMail(mailOptions);
-
-  if (!hasSmtpConfig) {
-    console.log('Ethereal preview URL:', nodemailer.getTestMessageUrl(info));
-  }
-
-  return info;
+    subject: heading,
+    heading,
+    greetingName: name,
+    blocks: [
+      { type: 'paragraph', text: message || 'You have a new notification.' },
+      { type: 'button', label: 'View notifications', url: `${clientBaseUrlForLinks()}/notifications` },
+    ],
+  });
 }
 
 module.exports = { sendWelcomeEmail, sendOtpEmail, sendVerificationEmail, sendNotificationEmail };
