@@ -1,5 +1,12 @@
 const mongoose = require('mongoose');
 const { runWithOptionalTransaction } = require('../utils/transactions');
+const { isScalarValue } = require('../utils/request.guard');
+
+function invalidFilterError(field) {
+  const err = new Error(`${field} must be a single text value`);
+  err.status = 400;
+  return err;
+}
 const PortfolioModel = require('../models/portfolio.model');
 const HoldingModel = require('../models/holding.model');
 const TransactionModel = require('../models/transaction.model');
@@ -16,7 +23,9 @@ function normalizeSymbol(symbol) {
 }
 
 function extractReferenceId(payload = {}) {
-  return payload.reference_id || payload.referenceId || payload.client_request_id || payload.idempotency_key || null;
+  const value = payload.reference_id || payload.referenceId || payload.client_request_id || payload.idempotency_key || null;
+  // Only plain values: an object here would act as a query operator in the duplicate lookup.
+  return isScalarValue(value) ? String(value) : null;
 }
 
 async function findOneWithSession(model, filter, session) {
@@ -511,11 +520,14 @@ async function getTransactionReport(userId, options = {}) {
   const safeLimit = Math.max(1, Math.min(100, parseInt(limit, 10) || 20));
   const filter = { userId };
 
+  // Only plain values reach the filter (the app also rejects nested query parameters).
   if (type) {
-    filter.type = type;
+    if (!isScalarValue(type)) throw invalidFilterError('type');
+    filter.type = String(type);
   }
 
   if (symbol) {
+    if (!isScalarValue(symbol)) throw invalidFilterError('symbol');
     filter.symbol = normalizeSymbol(symbol);
   }
 

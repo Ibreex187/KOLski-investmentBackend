@@ -1,6 +1,7 @@
 const dotenv = require('dotenv');
 dotenv.config({ quiet: true });
 const express = require('express');
+const { rejectNonScalarQuery } = require('./utils/request.guard');
 const cors = require('cors');
 const mongoose = require('mongoose');
 
@@ -126,6 +127,8 @@ app.use((req, res, next) => {
 });
 app.use(express.json({ limit: '100kb' }));
 app.use(express.urlencoded({ extended: false, limit: '100kb' }));
+// Query values must be single strings: blocks `?field[$op]=...` operator injection app-wide.
+app.use(rejectNonScalarQuery);
 
 // Routes
 // app.use((req, res, next) => {

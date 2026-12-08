@@ -21,6 +21,11 @@ const { success, error } = require('../utils/response');
 const { buildCreatedAtFilter } = require('../utils/date.range');
 const { logEmailFailure } = require('../utils/email.log');
 const { runAfterResponse } = require('../utils/background');
+const { nonScalarBodyFields, validationError } = require('../utils/request.guard');
+
+// Client-chosen idempotency references end up in a duplicate-trade lookup, so they must be
+// plain values, never objects that would act as query operators.
+const TRADE_REFERENCE_FIELDS = ['reference_id', 'client_request_id'];
 
 const isTestDbUnavailable = () => process.env.NODE_ENV === 'test' && mongoose.connection.readyState !== 1;
 
@@ -392,6 +397,10 @@ function tradeReference(req) {
 async function buyStock(req, res) {
   try {
     const { symbol, shares } = req.body;
+    const badReferenceFields = nonScalarBodyFields(req.body, TRADE_REFERENCE_FIELDS);
+    if (badReferenceFields.length) {
+      return validationError(res, badReferenceFields, 'text');
+    }
     if (!isValidTradeBody(req.body)) {
       return error(res, 'Symbol is required', 400);
     }
@@ -433,6 +442,10 @@ async function buyStock(req, res) {
 async function sellStock(req, res) {
   try {
     const { symbol, shares } = req.body;
+    const badReferenceFields = nonScalarBodyFields(req.body, TRADE_REFERENCE_FIELDS);
+    if (badReferenceFields.length) {
+      return validationError(res, badReferenceFields, 'text');
+    }
     if (!isValidTradeBody(req.body)) {
       return error(res, 'Symbol is required', 400);
     }
@@ -519,6 +532,7 @@ async function getTransactions(req, res) {
 
     return res.json(report);
   } catch (err) {
+    if (err?.status === 400) return error(res, err.message, 400);
     return res.status(500).json({ error: err.message });
   }
 }
@@ -552,7 +566,7 @@ async function exportTransactions(req, res) {
     res.setHeader('Content-Disposition', 'attachment; filename="transactions.csv"');
     return res.status(200).send(csv);
   } catch (err) {
-    return error(res, err.message, 500);
+    return error(res, err.message, err?.status === 400 ? 400 : 500);
   }
 }
 
