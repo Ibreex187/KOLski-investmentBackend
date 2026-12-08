@@ -2,6 +2,7 @@ const crypto = require("crypto");
 const otpGenerator = require("otp-generator");
 const OtpModel = require("../models/otp.model");
 const { sendOtpEmail } = require("../utils/mailer.js");
+const { logEmailFailure } = require("../utils/email.log.js");
 const UserModel = require("../models/user.model.js");
 
 const OTP_EXPIRY_MINUTES = Number(process.env.OTP_EXPIRY_MINUTES || 10);
@@ -82,7 +83,7 @@ const issueOtp = async ({ userId, email, purpose }) => {
     }
 
     // Send OTP email (do not block response)
-    sendOtpEmail(normalizedEmail, userName, otpCode, purpose).catch(() => null);
+    sendOtpEmail(normalizedEmail, userName, otpCode, purpose).catch(logEmailFailure);
 
     return otpCode;
 };

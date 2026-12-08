@@ -78,6 +78,45 @@ describe('POST /api/v1/register', () => {
     }
   });
 
+  it('logs why a resend of the verification email failed, without credentials, and answers generically', async () => {
+    const mailer = require('../utils/mailer');
+    await request(app).post(PATH).send(validUser()).expect(201);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    // Shaped like a nodemailer SMTP auth failure. `command` carries base64 credentials.
+    const smtpError = Object.assign(new Error('Invalid login: 535 5.7.8 Username and Password not accepted'), {
+      code: 'EAUTH',
+      responseCode: 535,
+      command: 'AUTH PLAIN AGJvYgBodW50ZXIy',
+      response: '535 5.7.8 Username and Password not accepted',
+    });
+    mailer.sendVerificationEmail.mockRejectedValueOnce(smtpError);
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      const res = await request(app)
+        .post('/api/v1/send-verification')
+        .send({ email: validUser().email });
+
+      expect(res.statusCode).toBe(500);
+      expect(res.body).toEqual({ success: false, message: 'Error sending verification email' });
+
+      expect(consoleError).toHaveBeenCalledWith(
+        'Email send failed:',
+        'Invalid login: 535 5.7.8 Username and Password not accepted',
+        {
+          code: 'EAUTH',
+          responseCode: 535,
+          command: 'AUTH',
+          response: '535 5.7.8 Username and Password not accepted',
+        }
+      );
+      expect(JSON.stringify(consoleError.mock.calls)).not.toContain('AGJvYgBodW50ZXIy');
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
   it('names the field in every validation error', async () => {
     const res = await request(app).post(PATH).send({});
 

@@ -11,6 +11,9 @@ const {
   listActiveSessionsForUser,
 } = require('../services/auth.service.js');
 const { sendWelcomeEmail, sendVerificationEmail } = require('../utils/mailer.js');
+// Registration emails are sent after the response, so a failure must not fail the request,
+// but it must still show up in the runtime logs (never with credentials).
+const { logEmailFailure } = require('../utils/email.log.js');
 const UserModel = require('../models/user.model.js');
 const { issueOtp, verifyOtp, OTP_EXPIRY_MINUTES } = require('../services/otp.service.js');
 const jwt = require('jsonwebtoken');
@@ -23,12 +26,6 @@ const getRequestSessionMeta = (req) => ({
   userAgent: req.get('user-agent') || '',
   ipAddress: String(req.headers['x-forwarded-for'] || req.ip || req.socket?.remoteAddress || '').split(',')[0].trim(),
 });
-
-// Email is sent after the response, so a failure must not fail the request, but it must
-// still show up in the runtime logs. Logs the message only, never the transport config.
-const logEmailFailure = (err) => {
-  console.error('Email send failed:', err?.message || err);
-};
 
 const DUPLICATE_FIELD_MESSAGES = {
   username: 'Username already taken',
@@ -173,13 +170,22 @@ const sendVerification = async (req, res) => {
     foundUser.emailVerificationExpires = new Date(Date.now() + (EMAIL_VERIFICATION_TOKEN_TTL_HOURS * 60 * 60 * 1000));
     await foundUser.save({ validateBeforeSave: false });
 
-    await sendVerificationEmail(foundUser.email, foundUser.name, verificationToken);
+    try {
+      await sendVerificationEmail(foundUser.email, foundUser.name, verificationToken);
+    } catch (emailError) {
+      logEmailFailure(emailError);
+      return res.status(500).json({
+        success: false,
+        message: 'Error sending verification email'
+      });
+    }
 
     return res.status(200).json({
       success: true,
       message: `Verification email sent. Token expires in ${EMAIL_VERIFICATION_TOKEN_TTL_HOURS} hours`
     });
   } catch (error) {
+    console.error('Send verification failed:', error?.message || error);
     return res.status(500).json({
       success: false,
       message: 'Error sending verification email'

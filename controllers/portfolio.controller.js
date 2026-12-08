@@ -363,7 +363,7 @@ async function sendTradeEmail({ userId, title, message }) {
     }
   } catch (e) {
     // Log but do not block response
-    console.error('Notification email failed:', e.message);
+    require('../utils/email.log').logEmailFailure(e);
   }
 }
 
