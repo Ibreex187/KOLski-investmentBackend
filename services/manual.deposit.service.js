@@ -1,4 +1,4 @@
-const mongoose = require('mongoose');
+const { runWithOptionalTransaction } = require('../utils/transactions');
 const TransactionModel = require('../models/transaction.model');
 const { adjustCash } = require('./cash.ledger');
 const { claimPendingTransaction, releaseClaim, runUndo } = require('./pending.claim');
@@ -6,42 +6,6 @@ const { buildCreatedAtFilter } = require('../utils/date.range');
 
 function toMoney(value) {
   return parseFloat(Number(value || 0).toFixed(2));
-}
-
-function isTransactionSupportError(error) {
-  const message = String(error?.message || '').toLowerCase();
-  return message.includes('replica set') || message.includes('transaction numbers are only allowed');
-}
-
-async function runWithOptionalTransaction(work) {
-  const canUseTransaction = mongoose.connection.readyState === 1 && typeof mongoose.startSession === 'function';
-  if (!canUseTransaction) {
-    return work(null);
-  }
-
-  const session = await mongoose.startSession();
-  try {
-    if (typeof session.withTransaction === 'function') {
-      let result;
-      try {
-        await session.withTransaction(async () => {
-          result = await work(session);
-        });
-        return result;
-      } catch (error) {
-        if (isTransactionSupportError(error)) {
-          return work(null);
-        }
-        throw error;
-      }
-    }
-
-    return work(session);
-  } finally {
-    if (typeof session.endSession === 'function') {
-      await session.endSession();
-    }
-  }
 }
 
 async function findOneWithSession(model, filter, session) {
