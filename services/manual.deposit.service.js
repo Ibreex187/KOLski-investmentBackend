@@ -231,7 +231,7 @@ async function listAdminManualDeposits(options = {}) {
       .sort({ createdAt: -1 })
       .skip(paging.skip)
       .limit(paging.limit)
-      .populate({ path: 'userId', select: 'name username email role' }),
+      .populate({ path: 'userId', select: 'name username email role isDemo' }),
     TransactionModel.countDocuments(filter),
   ]);
 
@@ -243,6 +243,7 @@ async function listAdminManualDeposits(options = {}) {
           id: tx.userId._id,
           name: tx.userId.name || tx.userId.username || 'Unknown user',
           email: tx.userId.email || null,
+          is_demo: Boolean(tx.userId.isDemo),
         }
         : null,
     })),
