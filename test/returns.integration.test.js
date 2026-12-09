@@ -130,10 +130,24 @@ it('reports the same figures on /portfolio, /dashboard and /analytics for the de
 
   expect(p.net_deposits).toBe(24500); // 20,000 + 5,000 deposited, 500 withdrawn
   for (const field of ['total_value', 'cash_balance', 'invested', 'unrealized_pnl', 'net_deposits', 'total_return', 'total_return_percent']) {
-    expect(d[field]).toBeCloseTo(p[field], 2);
-    expect(a[field]).toBeCloseTo(p[field], 2);
+    expect(d[field]).toBe(p[field]);
+    expect(a[field]).toBe(p[field]);
   }
-  expect(p.total_return).toBeCloseTo(p.total_value - 24500, 6);
+  expect(p.total_return).toBeCloseTo(p.total_value - 24500, 2);
+
+  // Every money and percent field, on all three, has at most 2 decimals.
+  const { MONEY_KEYS } = require('../utils/figures');
+  const long = [];
+  const walk = (value, path, key) => {
+    if (Array.isArray(value)) return value.forEach((item, i) => walk(item, `${path}[${i}]`, key));
+    if (value && typeof value === 'object') return Object.entries(value).forEach(([k, v]) => walk(v, `${path}.${k}`, k));
+    const figure = MONEY_KEYS.has(key) || key.endsWith('_percent');
+    if (typeof value === 'number' && figure && Math.abs(value * 100 - Math.round(value * 100)) > 1e-6) long.push(`${path}=${value}`);
+  };
+  walk(portfolio.body.data, 'portfolio', '');
+  walk(dashboard.body.data, 'dashboard', '');
+  walk(analytics.body.data, 'analytics', '');
+  expect(long).toEqual([]);
   expect(d).not.toHaveProperty('profit_loss');
   expect(d).not.toHaveProperty('profit_loss_percent');
   expect(a).not.toHaveProperty('profit_loss');

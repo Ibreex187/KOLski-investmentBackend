@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const PortfolioSnapshotModel = require('../models/portfolio.snapshot.model');
 const { netDepositsAt } = require('./cash.flows');
+const { roundTo } = require('../utils/figures');
 
 const RETURN_PERIODS = {
   day: 1,
@@ -8,9 +9,6 @@ const RETURN_PERIODS = {
   month: 30,
 };
 
-function roundTo(value, decimals = 2) {
-  return Number(Number(value || 0).toFixed(decimals));
-}
 
 function calculateReturnPercent(currentValue, previousValue) {
   const current = Number(currentValue || 0);

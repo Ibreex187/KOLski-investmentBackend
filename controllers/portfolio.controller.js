@@ -24,6 +24,7 @@ const { buildCreatedAtFilter } = require('../utils/date.range');
 const { logEmailFailure } = require('../utils/email.log');
 const { runAfterResponse } = require('../utils/background');
 const { nonScalarBodyFields, validationError } = require('../utils/request.guard');
+const { roundFigures } = require('../utils/figures');
 
 // Client-chosen idempotency references end up in a duplicate-trade lookup, so they must be
 // plain values, never objects that would act as query operators.
@@ -249,7 +250,7 @@ async function getPortfolioAnalytics(req, res) {
       return error(res, 'Portfolio not found', 404);
     }
 
-    return success(res, analytics);
+    return success(res, roundFigures(analytics));
   } catch (err) {
     return error(res, err.message, 500);
   }
@@ -259,7 +260,7 @@ async function getPortfolioAnalytics(req, res) {
 async function getPortfolioDashboard(req, res) {
   try {
     if (isTestDbUnavailable()) {
-      return success(res, buildDashboardPayload({}));
+      return success(res, roundFigures(buildDashboardPayload({})));
     }
 
     const userId = req.user._id;
@@ -277,7 +278,7 @@ async function getPortfolioDashboard(req, res) {
       TransactionModel.countDocuments({ userId, type: 'deposit', status: 'pending' }),
     ]);
 
-    return success(res, buildDashboardPayload({
+    return success(res, roundFigures(buildDashboardPayload({
       analytics: analytics || {},
       notifications,
       alerts,
@@ -285,7 +286,7 @@ async function getPortfolioDashboard(req, res) {
       alertCounts: { active: alertCounts[0], triggered: alertCounts[1] },
       recentTransactions,
       pendingDeposits,
-    }));
+    })));
   } catch (err) {
     return error(res, err.message, 500);
   }
@@ -346,7 +347,7 @@ async function getPortfolio(req, res) {
       valueHoldings({ cashBalance: portfolio.cash_balance, holdings }),
       loadCashFlows(req.user._id),
     ]);
-    return success(res, {
+    return success(res, roundFigures({
       portfolio: portfolio.toObject(),
       holdings: holdings.map((h, index) => ({ ...h.toObject(), ...valuation.holdings[index] })),
       summary: summarizeValuation({
@@ -354,7 +355,7 @@ async function getPortfolio(req, res) {
         cashBalance: portfolio.cash_balance,
         netDeposits: netDepositsAt(cashFlows),
       }),
-    });
+    }));
   } catch (err) {
     const status = err.message === 'Portfolio not found' ? 404 : 500;
     return error(res, err.message, status);
