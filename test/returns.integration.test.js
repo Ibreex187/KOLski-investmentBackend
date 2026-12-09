@@ -159,3 +159,24 @@ it('never returns the retired stored valuation fields, even when old documents s
   expect(body.portfolio.performance).not.toHaveProperty('total_return_pct');
   expect(body.holdings[0].market_value).toBe(120); // the live value, not the stored 0
 });
+
+it('gives the dashboard its holdings, recent activity, funding state and range returns', async () => {
+  await deposit(mockUserId, 5000);
+  await depositService.createManualDepositRequest(mockUserId, {
+    amount: 100, transfer_reference: 'REF-WAITING', idempotency_key: key(),
+  });
+  await portfolioService.buyStock(mockUserId, { symbol: 'AAPL', shares: 10, name: 'Apple Inc.' }, quoteAt(100));
+  mockPrices.AAPL = 120;
+
+  const data = (await request(app).get('/api/v1/portfolio/dashboard').expect(200)).body.data;
+
+  expect(data.holdings).toEqual([expect.objectContaining({
+    symbol: 'AAPL', name: 'Apple Inc.', shares: 10, live_price: 120, market_value: 1200, weight_percent: 23.08,
+  })]);
+  expect(data.recent_transactions).toHaveLength(3);
+  expect(data.recent_transactions[0]).toMatchObject({ type: 'buy', symbol: 'AAPL', total: 1000 });
+  expect(data.funding).toEqual({ pending_deposits: 1 });
+  expect(Object.keys(data.performance.ranges)).toEqual(['1W', '1M', '3M', '1Y', 'ALL']);
+  // 5,000 deposited today and +200 on AAPL; the deposit itself is not a return.
+  expect(data.summary).toMatchObject({ net_deposits: 5000, total_return: 200, total_return_percent: 4 });
+});

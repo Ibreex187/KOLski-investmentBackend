@@ -9,7 +9,6 @@ const NotificationModel = require('../models/notification.model');
 const PortfolioSnapshotModel = require('../models/portfolio.snapshot.model');
 const {
   buildAllocationBreakdown,
-  buildReturnsSummary,
   buildBenchmarkComparison,
   buildRiskInsights,
   buildDashboardPayload,
@@ -19,6 +18,7 @@ const {
 const { reconcilePortfolioState } = require('../services/reconciliation.service');
 const { valueHoldings, summarizeValuation } = require('../services/portfolio.valuation');
 const { loadCashFlows, netDepositsAt } = require('../services/cash.flows');
+const { buildPerformance, timeWeightedReturn } = require('../services/performance.service');
 const { success, error } = require('../utils/response');
 const { buildCreatedAtFilter } = require('../utils/date.range');
 const { logEmailFailure } = require('../utils/email.log');
@@ -89,25 +89,46 @@ async function buildPortfolioAnalyticsData(userId) {
   }
 
   const performanceHistory = await buildPerformanceHistory({ userId, cashFlows });
-  const returnsSummary = buildReturnsSummary({
-    history: performanceHistory,
-    currentValue: totalValue,
-  });
+  // Time-weighted (services/performance.service.js): deposits and withdrawals inside a
+  // period are not counted as gains or losses.
+  const now = new Date();
+  const current = { total_value: totalValue, date: now };
+  const twr = (days) => timeWeightedReturn({ history: performanceHistory, current, cashFlows, days, now });
+  const returnsSummary = {
+    day: twr(1),
+    week: twr(7),
+    month: twr(30),
+    current_value: Number(Number(totalValue || 0).toFixed(2)),
+    as_of: now.toISOString(),
+  };
 
   const benchmarkSymbol = process.env.BENCHMARK_SYMBOL || 'SPY';
   let benchmarkHistory = [];
+  let benchmarkStale = false;
 
   try {
-    benchmarkHistory = await marketService.getHistoricalData(benchmarkSymbol);
+    const benchmark = await marketService.getHistoricalDataWithMeta(benchmarkSymbol);
+    benchmarkHistory = benchmark.history;
+    benchmarkStale = benchmark.stale;
   } catch (benchmarkError) {
     console.error('Benchmark comparison fetch failed:', benchmarkError.message);
   }
 
   const benchmarkComparison = buildBenchmarkComparison({
-    portfolioHistory: performanceHistory,
-    currentPortfolioValue: totalValue,
+    portfolioReturns: returnsSummary,
     benchmarkHistory,
     benchmarkSymbol,
+    now,
+  });
+
+  const performance = buildPerformance({
+    history: performanceHistory,
+    current,
+    cashFlows,
+    benchmarkHistory,
+    benchmarkSymbol,
+    benchmarkStale,
+    now,
   });
 
   const allocation = buildAllocationBreakdown({
@@ -125,6 +146,7 @@ async function buildPortfolioAnalyticsData(userId) {
     ...summary,
     returns_summary: returnsSummary,
     benchmark_comparison: benchmarkComparison,
+    performance,
     risk_insights: riskInsights,
     holdings: holdingAnalytics,
     allocation,
@@ -240,23 +262,29 @@ async function getPortfolioDashboard(req, res) {
       return success(res, buildDashboardPayload({}));
     }
 
-    const analytics = await buildPortfolioAnalyticsData(req.user._id);
-    const notifications = await NotificationModel.find({ user_id: req.user._id })
-      .sort({ createdAt: -1 })
-      .limit(5);
-    const alerts = await PriceAlertModel.find({ user_id: req.user._id })
-      .sort({ createdAt: -1 })
-      .limit(5);
-    const unreadNotificationCount = await NotificationModel.countDocuments({
-      user_id: req.user._id,
-      read: false,
-    });
+    const userId = req.user._id;
+    const [analytics, notifications, alerts, unreadNotificationCount, alertCounts, recentTransactions, pendingDeposits] = await Promise.all([
+      buildPortfolioAnalyticsData(userId),
+      NotificationModel.find({ user_id: userId }).sort({ createdAt: -1 }).limit(5),
+      PriceAlertModel.find({ user_id: userId }).sort({ createdAt: -1 }).limit(5),
+      NotificationModel.countDocuments({ user_id: userId, read: false }),
+      Promise.all([
+        PriceAlertModel.countDocuments({ user_id: userId, status: 'active' }),
+        PriceAlertModel.countDocuments({ user_id: userId, status: 'triggered' }),
+      ]),
+      TransactionModel.find({ userId }).sort({ createdAt: -1 }).limit(3)
+        .select('type symbol shares price total status createdAt').lean(),
+      TransactionModel.countDocuments({ userId, type: 'deposit', status: 'pending' }),
+    ]);
 
     return success(res, buildDashboardPayload({
       analytics: analytics || {},
       notifications,
       alerts,
       unreadNotificationCount,
+      alertCounts: { active: alertCounts[0], triggered: alertCounts[1] },
+      recentTransactions,
+      pendingDeposits,
     }));
   } catch (err) {
     return error(res, err.message, 500);

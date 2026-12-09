@@ -142,6 +142,18 @@ describe('resetDemoAccount', () => {
     expect(new Set(values).size).toBeGreaterThan(values.length / 2);
   });
 
+  it("ends the seeded history at today's live value, so the chart does not jump", async () => {
+    const { userId, portfolioId } = await demoService.resetDemoAccount();
+    const last = await PortfolioSnapshotModel.findOne({ user_id: userId }).sort({ captured_at: -1 });
+    const portfolio = await PortfolioModel.findById(portfolioId);
+    const holdings = await HoldingModel.find({ portfolio_id: portfolioId });
+    // In the test environment every quote is the fixture price.
+    const { price } = await require('../services/market.service').getQuote('AAPL');
+    const liveValue = portfolio.cash_balance + holdings.reduce((sum, h) => sum + h.shares * price, 0);
+
+    expect(last.total_value).toBeCloseTo(liveValue, 0);
+  });
+
   it('seeds notifications, watchlist items, and both an active and a triggered alert', async () => {
     const { userId, portfolioId } = await demoService.resetDemoAccount();
 

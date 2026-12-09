@@ -128,14 +128,17 @@ function buildReturnsSummary({ history = [], currentValue, now = new Date(), val
   return summary;
 }
 
+// portfolioReturns ({ day, week, month }), when given, is used as is (the dashboard passes
+// time-weighted returns); otherwise they are worked out from portfolioHistory.
 function buildBenchmarkComparison({
   portfolioHistory = [],
   currentPortfolioValue = 0,
+  portfolioReturns: givenPortfolioReturns,
   benchmarkHistory = [],
   benchmarkSymbol = 'SPY',
   now = new Date(),
 } = {}) {
-  const portfolioReturns = buildReturnsSummary({
+  const portfolioReturns = givenPortfolioReturns || buildReturnsSummary({
     history: portfolioHistory,
     currentValue: currentPortfolioValue,
     now,
@@ -328,6 +331,9 @@ function buildDashboardPayload({
   notifications = [],
   alerts = [],
   unreadNotificationCount,
+  alertCounts,
+  recentTransactions = [],
+  pendingDeposits = 0,
 } = {}) {
   const unreadCount = Number(
     unreadNotificationCount
@@ -335,8 +341,11 @@ function buildDashboardPayload({
     ?? 0
   );
 
-  const activeAlerts = alerts.filter((alert) => alert.status === 'active').length;
-  const triggeredAlerts = alerts.filter((alert) => alert.status === 'triggered' || alert.triggered).length;
+  // Exact counts when given; otherwise counted from the recent alerts passed in.
+  const activeAlerts = alertCounts?.active ?? alerts.filter((alert) => alert.status === 'active').length;
+  const triggeredAlerts = alertCounts?.triggered
+    ?? alerts.filter((alert) => alert.status === 'triggered' || alert.triggered).length;
+  const totalValue = Number(analytics.total_value || 0);
   const recommendationCards = buildRecommendationCards({ analytics, alerts });
 
   return {
@@ -351,6 +360,10 @@ function buildDashboardPayload({
       total_return: roundTo(analytics.total_return),
       total_return_percent: roundTo(analytics.total_return_percent),
       unpriced_holdings: analytics.unpriced_holdings || 0,
+      change_since_last_close: analytics.change_since_last_close == null ? null : roundTo(analytics.change_since_last_close),
+      change_since_last_close_percent: analytics.change_since_last_close_percent == null
+        ? null
+        : roundTo(analytics.change_since_last_close_percent),
       unread_notifications: unreadCount,
       active_alerts: activeAlerts,
       triggered_alerts: triggeredAlerts,
@@ -364,6 +377,10 @@ function buildDashboardPayload({
       benchmark_comparison: analytics.benchmark_comparison || {
         benchmark_symbol: process.env.BENCHMARK_SYMBOL || 'SPY',
       },
+      // Chart series and 1W / 1M / 3M / 1Y / All returns (services/performance.service.js).
+      ranges: analytics.performance?.ranges || null,
+      series: analytics.performance?.series || [],
+      benchmark: analytics.performance?.benchmark || null,
     },
     allocation: analytics.allocation_breakdown || analytics.allocation || {
       by_symbol: [],
@@ -381,6 +398,31 @@ function buildDashboardPayload({
       concentration_warnings: [],
       risk_flags: [],
     },
+    // Each holding valued live, largest first, with its share of total value.
+    holdings: (analytics.holdings || [])
+      .map((holding) => ({
+        symbol: holding.symbol,
+        name: holding.name || holding.symbol,
+        shares: holding.shares,
+        average_price: roundTo(holding.average_price),
+        live_price: roundTo(holding.live_price),
+        price_source: holding.price_source,
+        market_value: roundTo(holding.market_value),
+        unrealized_pnl: roundTo(holding.unrealized_pnl),
+        unrealized_pnl_percent: roundTo(holding.unrealized_pnl_percent),
+        weight_percent: totalValue > 0 ? roundTo((holding.market_value / totalValue) * 100) : 0,
+      }))
+      .sort((a, b) => b.market_value - a.market_value),
+    recent_transactions: recentTransactions.map((tx) => ({
+      type: tx.type,
+      symbol: tx.symbol,
+      shares: tx.shares ?? null,
+      price: tx.price ?? null,
+      total: roundTo(tx.total),
+      status: tx.status || 'completed',
+      created_at: tx.createdAt,
+    })),
+    funding: { pending_deposits: pendingDeposits },
     recommendations: recommendationCards,
     alerts: {
       active_count: activeAlerts,

@@ -197,6 +197,12 @@ Portfolio figures (`GET /portfolio` `summary`, the dashboard `summary` and the t
 
 There is no combined `profit_loss`. The stored `total_value`, `profit_loss`, `profit_loss_percent`, `performance.unrealized_pnl`, `performance.total_return_pct` (portfolio) and `market_value` (holding) were never kept up to date and are no longer returned; `node scripts/unset-retired-valuation-fields.js` (dry run) or `--apply` deletes them from stored documents. Performance-history points carry `net_deposits` and `total_return` as of their date.
 
+`summary` also has `change_since_last_close` (`_percent`): shares x (price - previous close) over holdings whose previous close is known (Finnhub `pc`, or price - change from Alpha Vantage), `null` when none is. Shares bought since the last close count from that close.
+
+Range returns (dashboard `performance.ranges` for `1W`, `1M`, `3M`, `1Y`, `ALL`, and `returns_summary` / `benchmark_comparison` day, week and month) are time-weighted ([services/performance.service.js](services/performance.service.js)): one point per day from the portfolio snapshots plus today's live value, each day's return with that day's deposits and withdrawals taken out (Modified Dietz, flows mid-period), chained into an index. A deposit therefore never shows as a gain. `performance.series` is that index and `performance.benchmark.series` the SPY closes; the client rebases both to the selected range. Each range has `from` (its real start: later than asked when the account is younger) and `benchmark_from`. SPY history is Alpha Vantage's compact daily series (about 100 trading days), so for longer ranges the benchmark starts at its first available close; `performance.benchmark.stale` is `true` when it is a cached copy served because Alpha Vantage failed. The demo account's seeded history is priced from each stock's first scripted buy price to today's live price, so it ends at the live value.
+
+The dashboard payload also has `holdings` (valued live, largest first, with `weight_percent`), `recent_transactions` (latest 3) and `funding.pending_deposits`.
+
 ### Market
 - `GET /api/v1/market/quote/:symbol`
 - `GET /api/v1/market/search?q=` (US-listed common stock and ETFs only, since Finnhub's free plan prices only US listings; `404` when nothing matches)

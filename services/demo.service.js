@@ -249,19 +249,49 @@ async function seedTransactions(user, portfolio) {
   }
 }
 
-// One daily snapshot per day of the script's window. Book value (cash + cost basis)
-// moves in clean steps at each trade; a small seeded random walk is layered on top of
-// the invested portion only, so the chart shows believable day-to-day market wiggle
-// instead of a staircase.
-async function seedSnapshots(user, portfolio) {
-  const rand = seededRandom(20260101);
-  let walk = 0;
-  const docs = [];
+// Today's price for each scripted symbol, or null when its quote fails (then that symbol
+// is valued at cost, as before). At most one quote per symbol per reset.
+async function fetchLivePrices(getQuote) {
+  const symbols = [...new Set(SCRIPT.filter((step) => step.symbol).map((step) => step.symbol))];
+  const settled = await Promise.allSettled(symbols.map((symbol) => getQuote(symbol)));
+  return Object.fromEntries(symbols.map((symbol, index) => {
+    const price = settled[index].status === 'fulfilled' ? settled[index].value?.price : null;
+    return [symbol, typeof price === 'number' && Number.isFinite(price) && price > 0 ? price : null];
+  }));
+}
 
+// One daily snapshot per day of the script's window. Each stock is priced on a path from
+// its first scripted buy price (on that day) to today's live price, with a small seeded
+// wiggle that fades out towards today, so the history ends at the value the dashboard
+// shows now instead of jumping from the scripted prices to live ones.
+async function seedSnapshots(user, portfolio, getQuote = require('./market.service').getQuote) {
+  const rand = seededRandom(20260101);
+  const livePrices = await fetchLivePrices(getQuote);
+  const firstBuy = {};
+  for (const step of SCRIPT) {
+    if (step.type === 'buy' && !firstBuy[step.symbol]) firstBuy[step.symbol] = { d: step.d, price: step.price };
+  }
+  const wiggle = Object.fromEntries(Object.keys(firstBuy).map((symbol) => [symbol, 0]));
+
+  const priceOn = (symbol, d, averagePrice) => {
+    const live = livePrices[symbol];
+    const start = firstBuy[symbol];
+    if (!live || !start) return averagePrice;
+    const progress = start.d > 0 ? Math.min(1, Math.max(0, (start.d - d) / start.d)) : 1;
+    const trend = start.price * (live / start.price) ** progress;
+    return trend * (1 + wiggle[symbol] * (1 - progress));
+  };
+
+  const docs = [];
   for (let d = 45; d >= 0; d -= 1) {
     const state = simulate(d);
-    walk = Math.max(-0.08, Math.min(0.08, walk + (rand() - 0.5) * 0.015));
-    const marketValue = toMoney(state.invested * (1 + walk));
+    for (const symbol of Object.keys(wiggle)) {
+      wiggle[symbol] = Math.max(-0.06, Math.min(0.06, wiggle[symbol] + (rand() - 0.5) * 0.02));
+    }
+    const marketValue = toMoney([...state.holdings.entries()].reduce(
+      (sum, [symbol, holding]) => sum + holding.shares * priceOn(symbol, d, holding.average_price),
+      0
+    ));
     const totalValue = toMoney(state.cash + marketValue);
 
     docs.push({
