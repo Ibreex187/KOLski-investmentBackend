@@ -1,13 +1,25 @@
 const axios = require('axios');
 const redis = require('../utils/redis');
-const { recordProviderCall } = require('../utils/market.quota');
+const { recordProviderCall, reserveFinnhubCall } = require('../utils/market.quota');
 
+// Providers:
+//  * Finnhub (free plan, 60 calls a minute) serves live quotes when FINNHUB_API_KEY is set.
+//    The key goes in the X-Finnhub-Token header, never in the URL, so it cannot end up in
+//    request logs.
+//  * Alpha Vantage (free plan, ~25 calls a day) serves symbol search and daily history,
+//    and quotes when there is no Finnhub key or a Finnhub request fails.
 const BASE_URL = 'https://www.alphavantage.co/query';
+const FINNHUB_QUOTE_URL = 'https://finnhub.io/api/v1/quote';
 const REQUEST_TIMEOUT_MS = 8000;
+const FINNHUB_TIMEOUT_MS = 5000;
 
 // Evaluated per call (not at import) so tests and runtime config changes take effect.
 const isTestEnv = () => process.env.NODE_ENV === 'test';
 const getApiKey = () => process.env.ALPHA_VANTAGE_KEY;
+const getFinnhubKey = () => String(process.env.FINNHUB_API_KEY || '').trim();
+
+// Which provider serves live quotes: 'finnhub' when a key is set, else 'alphavantage'.
+const getQuoteProvider = () => (getFinnhubKey() ? 'finnhub' : 'alphavantage');
 
 // Fixture data is only served in the test environment, or when ALLOW_DEMO_MARKET_DATA=true
 // is set explicitly (e.g. a portfolio demo without an API key). It is always labelled
@@ -33,6 +45,7 @@ function getDemoQuote(symbol) {
     volume: 1250000,
     lastUpdated: '2026-04-07',
     source: 'demo',
+    provider: 'demo',
   };
 }
 
@@ -96,9 +109,100 @@ function demoOrThrow(demoValue, error) {
   throw new MarketDataUnavailableError(undefined, error);
 }
 
-// Get the latest quote for a symbol
-async function getQuote(symbol) {
+// A Finnhub request that failed in a way Alpha Vantage may still answer: rate limited
+// (429), server error, timeout, network error or an unexpected body. `reason` is safe to
+// log: a status or error code, never the request (whose headers carry the key).
+class FinnhubRequestError extends Error {
+  constructor(reason) {
+    super(`Finnhub request failed: ${reason}`);
+    this.name = 'FinnhubRequestError';
+    this.reason = reason;
+  }
+}
+
+function describeFinnhubFailure(error) {
+  const status = error?.response?.status;
+  if (status) return `HTTP ${status}`;
+  if (error?.code === 'ECONNABORTED' || error?.code === 'ETIMEDOUT') return 'timeout';
+  return error?.code || 'network error';
+}
+
+const toNumberOrNull = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : null);
+
+// GET /quote. Finnhub answers an unknown symbol with zeros (c = 0 and t = 0), not an error.
+async function fetchFinnhubQuote(symbol) {
+  if (!(await reserveFinnhubCall())) {
+    throw new MarketDataUnavailableError('Market data rate limit reached; try again in a minute');
+  }
+
+  let data;
+  try {
+    ({ data } = await axios.get(FINNHUB_QUOTE_URL, {
+      params: { symbol },
+      headers: { 'X-Finnhub-Token': getFinnhubKey() },
+      timeout: FINNHUB_TIMEOUT_MS,
+    }));
+  } catch (error) {
+    throw new FinnhubRequestError(describeFinnhubFailure(error));
+  }
+
+  if (!data || typeof data.c !== 'number') {
+    throw new FinnhubRequestError('unexpected response');
+  }
+  if (data.c === 0 && !data.t) {
+    throw new MarketDataUnavailableError(`No quote available for ${symbol}`);
+  }
+  if (!(data.c > 0)) {
+    throw new FinnhubRequestError('invalid price');
+  }
+
+  return {
+    symbol,
+    price: data.c,
+    previousClose: toNumberOrNull(data.pc),
+    change: toNumberOrNull(data.d),
+    changePercent: toNumberOrNull(data.dp),
+    volume: null,
+    lastUpdated: data.t ? new Date(data.t * 1000).toISOString().slice(0, 10) : null,
+    source: 'live',
+    provider: 'finnhub',
+  };
+}
+
+async function fetchAlphaVantageQuote(symbol) {
+  const data = await fetchProvider({ function: 'GLOBAL_QUOTE', symbol });
+  const q = data?.['Global Quote'];
+  if (!q || !q['01. symbol']) {
+    throw new MarketDataUnavailableError(
+      describeProviderProblem(data) ? 'Market data provider limit reached' : `No quote available for ${symbol}`
+    );
+  }
+
+  const price = parseFloat(q['05. price']);
+  if (!Number.isFinite(price) || price <= 0) {
+    throw new MarketDataUnavailableError(`Invalid quote received for ${symbol}`);
+  }
+
+  return {
+    symbol: q['01. symbol'],
+    price,
+    changePercent: parseFloat(q['10. change percent']),
+    change: parseFloat(q['09. change']),
+    volume: parseInt(q['06. volume'], 10),
+    lastUpdated: q['07. latest trading day'],
+    source: 'live',
+    provider: 'alphavantage',
+  };
+}
+
+// Get the latest quote for a symbol: Finnhub when FINNHUB_API_KEY is set, else Alpha
+// Vantage. If a Finnhub request fails (429, 5xx, timeout), that quote falls back to Alpha
+// Vantage unless options.fallback is false (the alert check passes false so it can never
+// spend Alpha Vantage's small daily quota). An unknown symbol or our own per-minute limit
+// does not fall back.
+async function getQuote(symbol, options = {}) {
   const normalizedSymbol = String(symbol || '').toUpperCase();
+  const allowFallback = options.fallback !== false;
 
   if (isTestEnv()) {
     return getDemoQuote(normalizedSymbol);
@@ -112,28 +216,21 @@ async function getQuote(symbol) {
       return cached;
     }
 
-    const data = await fetchProvider({ function: 'GLOBAL_QUOTE', symbol: normalizedSymbol });
-    const q = data?.['Global Quote'];
-    if (!q || !q['01. symbol']) {
-      throw new MarketDataUnavailableError(
-        describeProviderProblem(data) ? 'Market data provider limit reached' : `No quote available for ${normalizedSymbol}`
-      );
+    let result = null;
+    if (getQuoteProvider() === 'finnhub') {
+      try {
+        result = await fetchFinnhubQuote(normalizedSymbol);
+      } catch (error) {
+        if (!(error instanceof FinnhubRequestError)) throw error;
+        if (!allowFallback) throw new MarketDataUnavailableError(undefined, error);
+        console.warn(`Finnhub quote for ${normalizedSymbol} failed (${error.reason}); using Alpha Vantage`);
+      }
     }
 
-    const price = parseFloat(q['05. price']);
-    if (!Number.isFinite(price) || price <= 0) {
-      throw new MarketDataUnavailableError(`Invalid quote received for ${normalizedSymbol}`);
+    if (!result) {
+      result = await fetchAlphaVantageQuote(normalizedSymbol);
     }
 
-    const result = {
-      symbol: q['01. symbol'],
-      price,
-      changePercent: parseFloat(q['10. change percent']),
-      change: parseFloat(q['09. change']),
-      volume: parseInt(q['06. volume'], 10),
-      lastUpdated: q['07. latest trading day'],
-      source: 'live',
-    };
     await redis.safeSet(cacheKey, JSON.stringify(result), 'EX', 60);
     return result;
   } catch (err) {
@@ -222,6 +319,7 @@ async function getHistoricalData(symbol) {
 
 module.exports = {
   getQuote,
+  getQuoteProvider,
   searchSymbol,
   getHistoricalData,
   MarketDataUnavailableError,
