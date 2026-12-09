@@ -17,6 +17,7 @@ const notificationRoutes = require('./routes/notification.route.js');
 const adminRoutes = require('./routes/admin.route.js');
 const cronRoutes = require('./routes/cron.route.js');
 const demoRoutes = require('./routes/demo.route.js');
+const { getQuoteProvider } = require('./services/market.service');
 const openApiSpec = require('./docs/openapi.json');
 
 // Add both with and without 'www' for frontend CORS
@@ -160,7 +161,8 @@ app.use('/api/v1/admin', adminRoutes);
 app.use('/api/v1/internal/cron', cronRoutes);
 app.use('/api/v1', demoRoutes);
 
-// Health check endpoint
+// Health check endpoint. `quotes` names the configured live-quote provider ("finnhub" when
+// FINNHUB_API_KEY is set, else "alphavantage"); it never reveals a key.
 app.get('/health', (req, res) => {
   const databaseConnected = mongoose.connection.readyState === 1;
 
@@ -168,6 +170,7 @@ app.get('/health', (req, res) => {
     status: databaseConnected ? 'ok' : 'degraded',
     services: {
       database: databaseConnected ? 'connected' : 'disconnected',
+      quotes: getQuoteProvider(),
     },
   });
 });
