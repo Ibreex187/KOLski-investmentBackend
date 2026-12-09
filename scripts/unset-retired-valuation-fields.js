@@ -5,6 +5,7 @@
 //
 //   node scripts/unset-retired-valuation-fields.js          (dry run: counts only)
 //   node scripts/unset-retired-valuation-fields.js --apply  (removes them)
+require('dotenv').config({ quiet: true });
 const mongoose = require('mongoose');
 const { connectToDatabase } = require('../utils/db');
 const PortfolioModel = require('../models/portfolio.model');
@@ -22,6 +23,8 @@ const targets = [
 
 async function run(apply) {
   await connectToDatabase();
+  const local = /^(localhost|127\.0\.0\.1)$/.test(mongoose.connection.host);
+  console.log(`database: ${mongoose.connection.name} (${local ? 'local' : 'remote'})`);
   try {
     for (const target of targets) {
       const filter = { $or: target.paths.map((path) => ({ [path]: { $exists: true } })) };
