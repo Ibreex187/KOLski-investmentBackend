@@ -172,7 +172,7 @@ Behaviour worth knowing:
 - `DELETE /api/v1/sessions/:id`
 
 ### Portfolio + Analytics
-- `GET /api/v1/portfolio`
+- `GET /api/v1/portfolio` (holdings valued at live prices, exactly as the dashboard and analytics value them: each holding has `live_price`, `market_value`, `unrealized_pnl`, `unrealized_pnl_percent` and `price_source` (`"market"`, or `"average_cost"` when its quote failed); `summary` has `total_value`, `market_value`, `invested`, `unrealized_pnl` and `unpriced_holdings`)
 - `POST /api/v1/portfolio/buy`
 - `POST /api/v1/portfolio/sell`
 - `POST /api/v1/deposits/manual` (creates a pending manual deposit request)
@@ -183,6 +183,11 @@ Behaviour worth knowing:
 - `POST /api/v1/portfolio/reconcile`
 - `GET /api/v1/portfolio/transactions`
 - `GET /api/v1/portfolio/transactions/export?format=csv`
+
+### Market
+- `GET /api/v1/market/quote/:symbol`
+- `GET /api/v1/market/search?q=` (US-listed common stock and ETFs only, since Finnhub's free plan prices only US listings; `404` when nothing matches)
+- `GET /api/v1/market/history/:symbol`
 
 ### Alerts + Notifications
 - `POST /api/v1/portfolio/alerts`

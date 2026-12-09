@@ -254,10 +254,10 @@ async function getQuote(symbol, options = {}) {
   }
 }
 
-// Search for a symbol by keywords. Returns { results, cache, stale, fetchedAt }. Results
-// are cached per normalised query (trimmed, lower case, single spaces) for
+// Alpha Vantage's matches, every region, as { results, cache, stale, fetchedAt }. Cached
+// unfiltered per normalised query (trimmed, lower case, single spaces) for
 // SEARCH_CACHE_SECONDS; if the provider fails, a copy up to 7 days old is served stale.
-async function searchSymbolWithMeta(keywords) {
+async function searchAllListings(keywords) {
   const trimmedKeywords = String(keywords || '').trim().replace(/\s+/g, ' ');
 
   if (isTestEnv()) {
@@ -299,6 +299,18 @@ async function searchSymbolWithMeta(keywords) {
     }
     return { results: demoOrThrow(getDemoSearchResults(trimmedKeywords), err), cache: 'miss', stale: false, fetchedAt: null };
   }
+}
+
+// Finnhub's free plan only prices US listings, so search offers only US common stock and
+// ETFs (Alpha Vantage's "4. region" and "3. type"), in Alpha Vantage's order. Filtered on
+// every read, so cached entries are filtered too.
+const SEARCHABLE_TYPES = new Set(['equity', 'etf']);
+const isSearchableListing = (item) => item?.region === 'United States'
+  && SEARCHABLE_TYPES.has(String(item?.type || '').toLowerCase());
+
+async function searchSymbolWithMeta(keywords) {
+  const found = await searchAllListings(keywords);
+  return { ...found, results: found.results.filter(isSearchableListing) };
 }
 
 async function searchSymbol(keywords) {

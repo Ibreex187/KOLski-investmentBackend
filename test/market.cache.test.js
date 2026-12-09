@@ -195,3 +195,70 @@ describe('search cache', () => {
     expect(await MarketCacheModel.countDocuments()).toBe(0);
   });
 });
+
+describe('US-only search', () => {
+  const match = (symbol, name, type, region) => ({ '1. symbol': symbol, '2. name': name, '3. type': type, '4. region': region });
+  const microsoftBody = {
+    bestMatches: [
+      match('MSF0.FRK', 'Microsoft Corporation', 'Equity', 'Frankfurt'),
+      match('MSFT', 'Microsoft Corporation', 'Equity', 'United States'),
+      match('MSFT34.SAO', 'Microsoft Corporation', 'Equity', 'Brazil/Sao Paolo'),
+      match('MSFTX', 'Some Microsoft Fund', 'Mutual Fund', 'United States'),
+      match('MSFU', 'Direxion Daily MSFT Bull 2X ETF', 'ETF', 'United States'),
+    ],
+  };
+  const foreignBody = {
+    bestMatches: [
+      match('MSF0.FRK', 'Microsoft Corporation', 'Equity', 'Frankfurt'),
+      match('MSFT.LON', 'Microsoft Corporation', 'Equity', 'United Kingdom'),
+    ],
+  };
+
+  // The controller decides "test env" at load time, so load it as production, sharing
+  // this file's service (and its connected mongoose).
+  const loadController = () => {
+    const service = require('../services/market.service');
+    let controller;
+    jest.isolateModules(() => {
+      jest.doMock('../services/market.service', () => service);
+      controller = require('../controllers/market.controller');
+    });
+    return controller;
+  };
+  const callSearch = async (q) => {
+    const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+    await loadController().fetchSearch({ query: { q } }, res);
+    return { status: res.status.mock.calls[0][0], body: res.json.mock.calls[0][0] };
+  };
+
+  it('keeps only US common stock and ETFs, in Alpha Vantage order', async () => {
+    axios.get.mockResolvedValue({ data: microsoftBody });
+
+    const { status, body } = await callSearch('microsoft');
+
+    expect(status).toBe(200);
+    expect(body.data.map((r) => r.symbol)).toEqual(['MSFT', 'MSFU']);
+  });
+
+  it('answers 404 "No results found" when every match is outside the US', async () => {
+    axios.get.mockResolvedValue({ data: foreignBody });
+
+    const { status, body } = await callSearch('microsoft');
+
+    expect(status).toBe(404);
+    expect(body).toMatchObject({ success: false, error: 'No results found' });
+  });
+
+  it('filters entries that were cached before the filter existed', async () => {
+    await writeCache('search:microsoft', [
+      { symbol: 'MSF0.FRK', name: 'Microsoft Corporation', type: 'Equity', region: 'Frankfurt' },
+      { symbol: 'MSFT', name: 'Microsoft Corporation', type: 'Equity', region: 'United States' },
+    ], 3600);
+
+    const result = await searchSymbolWithMeta('microsoft');
+
+    expect(axios.get).not.toHaveBeenCalled();
+    expect(result.cache).toBe('hit');
+    expect(result.results.map((r) => r.symbol)).toEqual(['MSFT']);
+  });
+});

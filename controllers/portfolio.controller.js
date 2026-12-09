@@ -17,6 +17,7 @@ const {
   capturePortfolioSnapshot,
 } = require('../services/analytics.service');
 const { reconcilePortfolioState } = require('../services/reconciliation.service');
+const { valueHoldings } = require('../services/portfolio.valuation');
 const { success, error } = require('../utils/response');
 const { buildCreatedAtFilter } = require('../utils/date.range');
 const { logEmailFailure } = require('../utils/email.log');
@@ -56,35 +57,10 @@ async function buildPortfolioAnalyticsData(userId) {
 
   const holdings = await HoldingModel.find({ portfolio_id: portfolio._id });
   const marketService = require('../services/market.service');
-  let totalValue = portfolio.cash_balance;
-  let invested = 0;
-  let unrealizedPnl = 0;
-  const holdingAnalytics = [];
-
-  // All holding quotes at once; a holding whose quote fails is valued at its average price.
-  const quotes = await Promise.allSettled(holdings.map((h) => marketService.getQuote(h.symbol)));
-
-  holdings.forEach((h, index) => {
-    invested += h.shares * h.average_price;
-    const quote = quotes[index].status === 'fulfilled' ? quotes[index].value : null;
-    const livePrice = quote?.price || h.average_price;
-
-    const marketValue = h.shares * livePrice;
-    const holdingUnrealized = marketValue - (h.shares * h.average_price);
-    unrealizedPnl += holdingUnrealized;
-    totalValue += marketValue;
-
-    holdingAnalytics.push({
-      symbol: h.symbol,
-      shares: h.shares,
-      average_price: h.average_price,
-      live_price: livePrice,
-      sector: h.sector,
-      market_value: marketValue,
-      unrealized_pnl: holdingUnrealized,
-      unrealized_pnl_percent: h.average_price > 0 ? (holdingUnrealized / (h.shares * h.average_price)) * 100 : 0,
-    });
-  });
+  // Same valuation as GET /portfolio (services/portfolio.valuation.js).
+  const valuation = await valueHoldings({ cashBalance: portfolio.cash_balance, holdings });
+  const { totalValue, invested, unrealizedPnl } = valuation;
+  const holdingAnalytics = valuation.holdings;
 
   const profitLoss = totalValue - invested;
   const profitLossPercent = invested > 0 ? ((profitLoss / invested) * 100) : 0;
@@ -336,8 +312,24 @@ async function getPortfolio(req, res) {
     if (isTestDbUnavailable()) {
       return error(res, 'Portfolio not found', 404);
     }
-    const data = await portfolioService.getPortfolio(req.user._id);
-    return success(res, data);
+    const { portfolio, holdings } = await portfolioService.getPortfolio(req.user._id);
+    // Valued live, exactly as the dashboard and analytics value them. The stored
+    // holding.market_value and portfolio.total_value / profit_loss are not kept up to date,
+    // so the live figures replace them in this response.
+    const valuation = await valueHoldings({ cashBalance: portfolio.cash_balance, holdings });
+    return success(res, {
+      portfolio: { ...portfolio.toObject(), total_value: valuation.totalValue },
+      holdings: holdings.map((h, index) => ({ ...h.toObject(), ...valuation.holdings[index] })),
+      summary: {
+        cash_balance: portfolio.cash_balance,
+        market_value: valuation.marketValue,
+        total_value: valuation.totalValue,
+        invested: valuation.invested,
+        unrealized_pnl: valuation.unrealizedPnl,
+        unrealized_pnl_percent: valuation.invested > 0 ? (valuation.unrealizedPnl / valuation.invested) * 100 : 0,
+        unpriced_holdings: valuation.holdings.filter((h) => h.price_source === 'average_cost').length,
+      },
+    });
   } catch (err) {
     const status = err.message === 'Portfolio not found' ? 404 : 500;
     return error(res, err.message, status);
