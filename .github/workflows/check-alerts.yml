@@ -1,13 +1,19 @@
 name: Check price alerts
 
-# Vercel's free (Hobby) plan only allows a daily cron, so this workflow is the real scheduler:
-# it calls the secured cron endpoint hourly on weekdays during US market hours (14:00-20:00
-# UTC). The daily cron in vercel.json is only a fallback.
+# cron-job.org is the PRIMARY trigger: it calls the endpoint every 15 minutes during US
+# trading hours. This workflow is a BACKUP in case cron-job.org stops calling, and the
+# daily Vercel Cron in vercel.json is a last end-of-day sweep.
 #
-# Why not every few minutes? The free market-data API allows ~25 calls per day, shared with
-# every user quote and trade. Each run costs up to ALERT_MAX_SYMBOLS_PER_RUN calls, so a tight
-# schedule would exhaust the quota and make trading return 503. Raise the frequency only with
-# a paid data plan (GitHub's minimum interval is 5 minutes; runs can also be delayed).
+# Backups cost nothing when the primary works: the endpoint skips a run that starts within
+# ALERT_MIN_RUN_GAP_MINUTES (default 10) of the previous one, and it returns early, without
+# any market-data call, outside US market hours (09:30-16:45 New York time, Mon-Fri).
+#
+# Schedule: every 30 minutes, 13:00-21:30 UTC, Mon-Fri. That covers 09:30-16:00 New York
+# time in both winter (UTC-5) and summer (UTC-4); runs outside the session are skipped by
+# the endpoint itself. GitHub can delay or drop scheduled runs, hence "backup".
+#
+# The market-data provider's free plan allows about 25 calls a day, shared with every user
+# quote and trade, so the endpoint also caps its own calls per day (ALERT_DAILY_QUOTE_BUDGET).
 #
 # Required repository secrets (Settings -> Secrets and variables -> Actions):
 #   API_BASE_URL  e.g. https://ko-lski-investment-backend.vercel.app   (no trailing slash)
@@ -18,7 +24,7 @@ name: Check price alerts
 
 on:
   schedule:
-    - cron: '0 14-20 * * 1-5'
+    - cron: '*/30 13-21 * * 1-5'
   workflow_dispatch:
 
 permissions: {}

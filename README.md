@@ -91,12 +91,18 @@ Setup:
 
 1. Generate a secret: `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`.
 2. In Vercel, set `CRON_SECRET` to it and redeploy. Until it is set the endpoint answers `503` (it is never open).
-3. Vercel's free Hobby plan only allows one cron a day, so `vercel.json` runs a daily fallback. For frequent checks, add two repository secrets on GitHub (Settings, Secrets and variables, Actions): `API_BASE_URL` (your backend URL, no trailing slash) and `CRON_SECRET` (the same value). [check-alerts.yml](.github/workflows/check-alerts.yml) then calls the endpoint hourly on weekdays during US market hours. On a paid Vercel plan you can instead set the `crons` schedule in `vercel.json` (for example `*/5 * * * *`).
+3. Schedulers, from primary to last resort:
+   - **cron-job.org** (primary, configured outside this repo): `POST` every 15 minutes during US trading hours with the header `Authorization: Bearer <CRON_SECRET>`.
+   - **GitHub Actions** (backup): [check-alerts.yml](.github/workflows/check-alerts.yml) runs `*/30 13-21 * * 1-5` (every 30 minutes, 13:00-21:30 UTC, weekdays). It needs two repository secrets: `API_BASE_URL` (your backend URL, no trailing slash) and `CRON_SECRET` (the same value).
+   - **Vercel Cron** (end-of-day sweep): `vercel.json` runs `30 20 * * 1-5` (20:30 UTC on weekdays). The free Hobby plan allows at most one run a day per cron.
 
 Behaviour worth knowing:
 
 - Overlapping runs are safe: each alert is claimed with a conditional update, so it notifies once however many runs race.
-- The free market API allows about 25 calls a day, shared with every user quote and trade. Each run therefore checks at most `ALERT_MAX_SYMBOLS_PER_RUN` (default 2) symbols, one quote per symbol, least recently checked first, and the schedule above is deliberately sparse (about 14 calls a day at most). Polling every few minutes would use up the quota and make trades return `503`, so only speed it up with a paid data plan.
+- A run that starts within `ALERT_MIN_RUN_GAP_MINUTES` (default 10) of the previous one returns `skippedReason: "recent_run"`, so the backup schedulers cost nothing while the primary works.
+- Outside US market hours (09:30-16:45 New York time, Monday to Friday; the extra 45 minutes catch the closing price) a run makes no market-data call and returns `skippedReason` `weekend`, `before_open` or `after_close`. Undelivered notifications are still retried. Exchange holidays are not modelled; on a holiday the quote is the previous close, so nothing fires wrongly.
+- The free market API (Alpha Vantage) allows about 25 calls a day, shared with every user quote and trade. A run checks at most `ALERT_MAX_SYMBOLS_PER_RUN` (default 2) symbols, one quote per symbol, least recently checked first, and the check stops for the day after `ALERT_DAILY_QUOTE_BUDGET` (default 12) quotes (`skippedReason: "daily_quote_budget_used"`), leaving the rest of the quota for trading. With a paid data plan, raise both so every symbol is checked on every run.
+- The response is a JSON summary: `ran`, `skippedReason`, `market`, `symbolsChecked`, `skippedSymbols`, `failedSymbols`, alert counts, `quotesUsedToday` and `dailyQuoteBudget`. It never includes alert owners or other user data.
 - Demo prices never trigger an alert.
 - The in-app notification is the record of delivery; the email is best-effort. If creating the notification fails it is retried, up to `ALERT_MAX_NOTIFY_ATTEMPTS` (default 3) times within 24 hours.
 
