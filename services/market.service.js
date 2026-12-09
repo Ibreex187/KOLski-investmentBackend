@@ -1,5 +1,7 @@
 const axios = require('axios');
+const mongoose = require('mongoose');
 const redis = require('../utils/redis');
+const MarketCacheModel = require('../models/market.cache.model');
 const { recordProviderCall, reserveFinnhubCall } = require('../utils/market.quota');
 
 // Providers:
@@ -279,21 +281,55 @@ async function searchSymbol(keywords) {
 }
 
 // Get historical daily data for a symbol
-async function getHistoricalData(symbol) {
+// Daily history (Alpha Vantage TIME_SERIES_DAILY) changes once a day, so it is cached in
+// MongoDB (models/market.cache.model.js) for HISTORY_CACHE_SECONDS (default 6 hours),
+// shared by every instance. If the provider fails, the last copy (up to 7 days old) is
+// served with stale: true instead of an error.
+const historyFreshSeconds = () => {
+  const parsed = Number.parseInt(process.env.HISTORY_CACHE_SECONDS, 10);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 6 * 60 * 60;
+};
+const HISTORY_KEEP_SECONDS = 7 * 24 * 60 * 60;
+
+async function readHistoryCache(key) {
+  if (mongoose.connection.readyState !== 1) return null;
+  try {
+    return await MarketCacheModel.findById(key).lean();
+  } catch (error) {
+    console.warn('History cache read failed:', error.message);
+    return null;
+  }
+}
+
+async function writeHistoryCache(key, value, now) {
+  if (mongoose.connection.readyState !== 1) return;
+  try {
+    await MarketCacheModel.updateOne(
+      { _id: key },
+      { $set: { value, fetchedAt: now, purgeAt: new Date(now.getTime() + HISTORY_KEEP_SECONDS * 1000) } },
+      { upsert: true }
+    );
+  } catch (error) {
+    console.warn('History cache write failed:', error.message);
+  }
+}
+
+// Returns { history, stale, fetchedAt }.
+async function getHistoricalDataWithMeta(symbol) {
   const normalizedSymbol = String(symbol || '').toUpperCase();
 
   if (isTestEnv()) {
-    return getDemoHistory(normalizedSymbol);
+    return { history: getDemoHistory(normalizedSymbol), stale: false, fetchedAt: null };
   }
 
   const cacheKey = `history:${normalizedSymbol}`;
+  const now = new Date();
+  const cached = await readHistoryCache(cacheKey);
+  if (cached && now - new Date(cached.fetchedAt) < historyFreshSeconds() * 1000) {
+    return { history: cached.value, stale: false, fetchedAt: cached.fetchedAt };
+  }
 
   try {
-    const cached = await readCache(cacheKey);
-    if (cached) {
-      return cached;
-    }
-
     const data = await fetchProvider({ function: 'TIME_SERIES_DAILY', symbol: normalizedSymbol, outputsize: 'compact' });
     const series = data?.['Time Series (Daily)'];
 
@@ -310,11 +346,19 @@ async function getHistoricalData(symbol) {
       symbol: normalizedSymbol,
     }));
 
-    await redis.safeSet(cacheKey, JSON.stringify(history), 'EX', 300);
-    return history;
+    await writeHistoryCache(cacheKey, history, now);
+    return { history, stale: false, fetchedAt: now };
   } catch (err) {
-    return demoOrThrow(getDemoHistory(normalizedSymbol), err);
+    if (cached) {
+      console.warn(`History for ${normalizedSymbol} unavailable (${err.message}); serving the copy from ${new Date(cached.fetchedAt).toISOString()}`);
+      return { history: cached.value, stale: true, fetchedAt: cached.fetchedAt };
+    }
+    return { history: demoOrThrow(getDemoHistory(normalizedSymbol), err), stale: false, fetchedAt: null };
   }
+}
+
+async function getHistoricalData(symbol) {
+  return (await getHistoricalDataWithMeta(symbol)).history;
 }
 
 module.exports = {
@@ -322,5 +366,6 @@ module.exports = {
   getQuoteProvider,
   searchSymbol,
   getHistoricalData,
+  getHistoricalDataWithMeta,
   MarketDataUnavailableError,
 };

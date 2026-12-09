@@ -1,5 +1,5 @@
 const mongoose = require('mongoose');
-const { getQuote, searchSymbol, getHistoricalData } = require('../services/market.service');
+const { getQuote, searchSymbol, getHistoricalDataWithMeta } = require('../services/market.service');
 const PortfolioModel = require('../models/portfolio.model.js');
 const HoldingModel = require('../models/holding.model.js');
 const { success, error } = require('../utils/response');
@@ -59,11 +59,13 @@ const fetchHistoricalData = async (req, res) => {
     return error(res, 'Symbol is required', 400);
   }
   try {
-    const history = await getHistoricalData(symbol.toUpperCase());
+    const { history, stale, fetchedAt } = await getHistoricalDataWithMeta(symbol.toUpperCase());
     if (isTestEnv) {
       return res.status(200).json(history);
     }
-    return success(res, history);
+    // data stays the plain array clients already read; stale and fetchedAt sit beside it.
+    // stale: true means the provider failed and this is the last cached copy.
+    return res.status(200).json({ success: true, data: history, stale, fetchedAt });
   } catch (err) {
     return respondWithMarketError(res, err);
   }

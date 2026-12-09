@@ -21,7 +21,9 @@ handling would still require — this project stops well short of that.
 3. Add `FINNHUB_API_KEY` (free plan, 60 calls a minute) for live quotes and `ALPHA_VANTAGE_KEY` for symbol search, daily history, and quotes when there is no Finnhub key or a Finnhub request fails (429, 5xx, timeout). The Finnhub key is sent in the `X-Finnhub-Token` header, never in a URL. Finnhub calls are kept under `FINNHUB_MAX_CALLS_PER_MINUTE` (default 50) across all instances; over it, quotes come from the 60-second cache or answer `503`. Each quote says which provider served it (`provider: "finnhub"` or `"alphavantage"`). Without a working provider (no key, or down, or rate limited) market endpoints return `503 MARKET_DATA_UNAVAILABLE` and trades are refused; the app never invents prices. For a demo without a key, set `ALLOW_DEMO_MARKET_DATA=true` to get fixed data labelled `source: "demo"`.
 4. Run `npm install`.
 
-Redis is optional in local development. If Redis is not running, the app starts normally and skips cache reads and writes.
+Redis is optional in local development. If Redis is not running, the app starts normally and skips cache reads and writes. Note: `utils/redis.js` connects to `127.0.0.1:6379` and does not read `REDIS_URL`, so on Vercel the 60-second quote cache is not active.
+
+Daily history (`TIME_SERIES_DAILY`) is cached in MongoDB instead, in the `market_cache` collection, so it works on Vercel without Redis. A copy is served without calling Alpha Vantage for `HISTORY_CACHE_SECONDS` (default 21600, 6 hours) and kept for 7 days (a TTL index removes it after that). If Alpha Vantage fails (limit, outage, timeout) and any copy exists, even an expired one, `GET /market/history/:symbol` answers `200` with that copy and `"stale": true`; the response also carries `fetchedAt`. Only with no copy at all does it answer `503`. Each dashboard or analytics load needs SPY history for the benchmark, so this turns one Alpha Vantage call per load into at most one per symbol every 6 hours.
 MongoDB is required for full functionality, but `npm run dev` now defaults to a degraded startup mode when Atlas is unreachable so local work on health/docs or non-DB changes is not blocked.
 
 ## Run
@@ -52,7 +54,8 @@ This backend is configured to run on Vercel using the serverless handler at `api
 	- `CORS_ALLOWED_HEADERS=Content-Type,Authorization`
 	- `FINNHUB_API_KEY` (live quotes)
 	- `ALPHA_VANTAGE_KEY` (search, history, quote fallback)
-	- `REDIS_URL` (optional)
+	- `REDIS_URL` (optional; not read yet, see above)
+	- `HISTORY_CACHE_SECONDS` (optional, default 21600)
 6. Deploy.
 
 After deployment, test these endpoints:
