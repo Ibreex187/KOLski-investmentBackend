@@ -3,9 +3,18 @@ const JobStateModel = require('../models/job.state.model');
 const PriceAlertModel = require('../models/price.alert.model');
 const { getUsMarketSession } = require('../utils/market.hours');
 const marketQuota = require('../utils/market.quota');
+const marketService = require('./market.service');
 const { processActiveAlerts, retryUndelivered, maxSymbolsPerRun } = require('./alert.service');
 
 // One scheduled alert check, as called by the cron endpoint.
+//
+// Two modes, by quote provider (market.service getQuoteProvider()):
+//  * finnhub, mode "every_run": FINNHUB_API_KEY is set. Finnhub allows 60 calls a
+//    minute, so every run checks every distinct active symbol (up to
+//    ALERT_MAX_SYMBOLS_PER_RUN, default 50) with no daily budget and no pacing. Quotes do
+//    not fall back to Alpha Vantage here, so a Finnhub outage cannot spend its daily quota.
+//  * alphavantage, mode "paced": no Finnhub key. The gates below ration Alpha Vantage's
+//    ~25 calls a day.
 //
 // Several schedulers call it (cron-job.org every 15 minutes as the primary, GitHub
 // Actions every 30 minutes and a daily Vercel Cron as backups). A run stops at the first
@@ -72,9 +81,12 @@ async function runScheduledAlertCheck(options = {}) {
   const providerLimit = marketQuota.dailyLimit();
   const reserve = marketQuota.tradingReserve();
 
+  const quoteProvider = marketService.getQuoteProvider();
   const result = {
     ran: false,
     skippedReason: null,
+    quoteProvider,
+    mode: quoteProvider === 'finnhub' ? 'every_run' : 'paced',
     market: session,
     symbolsChecked: [],
     skippedSymbols: [],
@@ -116,6 +128,32 @@ async function runScheduledAlertCheck(options = {}) {
 
   const activeSymbols = await PriceAlertModel.distinct('symbol', { status: 'active' });
   if (!activeSymbols.length) return skip('no_active_alerts');
+
+  if (quoteProvider === 'finnhub') {
+    const summary = await processActiveAlerts({
+      getQuote: options.getQuote || ((symbol) => marketService.getQuote(symbol, { fallback: false })),
+      sendAlertNotification: options.sendAlertNotification,
+      maxSymbols: options.maxSymbols ?? maxSymbolsPerRun(50),
+      skipRetries: true,
+    });
+    await JobStateModel.updateOne({ _id: JOB_ID }, { $set: { lastFetchAt: now } });
+
+    return {
+      ...result,
+      ran: true,
+      symbolsChecked: summary.symbolsChecked,
+      skippedSymbols: summary.skippedSymbols,
+      failedSymbols: summary.failedSymbols,
+      checkedCount: summary.checkedCount,
+      triggeredCount: summary.triggeredCount,
+      notifiedCount: result.notifiedCount + summary.notifiedCount,
+      quotes: {
+        ...result.quotes,
+        finnhubUsedThisMinute: await marketQuota.finnhubCallsThisMinute(now),
+        finnhubPerMinuteLimit: marketQuota.finnhubPerMinuteLimit(),
+      },
+    };
+  }
 
   const budgetLeft = budget - alertQuotesToday;
   const reserveLeft = providerLimit - reserve - providerUsed;

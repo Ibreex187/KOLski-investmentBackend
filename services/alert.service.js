@@ -25,7 +25,9 @@ const positiveInt = (value, fallback) => {
 
 // The market API has a tiny free quota (~25 calls/day), so a run only looks at a few
 // symbols; alerts that were checked longest ago go first, so every symbol gets its turn.
-const maxSymbolsPerRun = () => positiveInt(process.env.ALERT_MAX_SYMBOLS_PER_RUN, 2);
+// Default 2 on Alpha Vantage's tiny daily quota; the scheduled check passes 50 when
+// Finnhub (60 calls a minute) serves quotes.
+const maxSymbolsPerRun = (fallback = 2) => positiveInt(process.env.ALERT_MAX_SYMBOLS_PER_RUN, fallback);
 const emailTimeoutMs = () => positiveInt(process.env.ALERT_EMAIL_TIMEOUT_MS, 4000);
 const maxNotifyAttempts = () => positiveInt(process.env.ALERT_MAX_NOTIFY_ATTEMPTS, 3);
 

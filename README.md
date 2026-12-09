@@ -18,7 +18,7 @@ handling would still require — this project stops well short of that.
 
 1. Copy `.env.example` to `.env`.
 2. Set `DATABASE_URI` and `JWT_SECRET`. The server will not start without `JWT_SECRET`, and in production it rejects placeholder values such as `change-me`.
-3. Add `ALPHA_VANTAGE_KEY` for market data. Without it (or when the provider is down or rate limited) market endpoints return `503 MARKET_DATA_UNAVAILABLE` and trades are refused; the app never invents prices. For a demo without a key, set `ALLOW_DEMO_MARKET_DATA=true` to get fixed data labelled `source: "demo"`.
+3. Add `FINNHUB_API_KEY` (free plan, 60 calls a minute) for live quotes and `ALPHA_VANTAGE_KEY` for symbol search, daily history, and quotes when there is no Finnhub key or a Finnhub request fails (429, 5xx, timeout). The Finnhub key is sent in the `X-Finnhub-Token` header, never in a URL. Finnhub calls are kept under `FINNHUB_MAX_CALLS_PER_MINUTE` (default 50) across all instances; over it, quotes come from the 60-second cache or answer `503`. Each quote says which provider served it (`provider: "finnhub"` or `"alphavantage"`). Without a working provider (no key, or down, or rate limited) market endpoints return `503 MARKET_DATA_UNAVAILABLE` and trades are refused; the app never invents prices. For a demo without a key, set `ALLOW_DEMO_MARKET_DATA=true` to get fixed data labelled `source: "demo"`.
 4. Run `npm install`.
 
 Redis is optional in local development. If Redis is not running, the app starts normally and skips cache reads and writes.
@@ -50,7 +50,8 @@ This backend is configured to run on Vercel using the serverless handler at `api
 	- `ALLOWED_ORIGINS=https://kolskinv.vercel.app`
 	- `CORS_ALLOWED_METHODS=GET,POST,PUT,PATCH,DELETE,OPTIONS`
 	- `CORS_ALLOWED_HEADERS=Content-Type,Authorization`
-	- `ALPHA_VANTAGE_KEY` (if using live market data)
+	- `FINNHUB_API_KEY` (live quotes)
+	- `ALPHA_VANTAGE_KEY` (search, history, quote fallback)
 	- `REDIS_URL` (optional)
 6. Deploy.
 
@@ -101,13 +102,16 @@ Behaviour worth knowing:
 - Overlapping runs are safe: each alert is claimed with a conditional update, so it notifies once however many runs race.
 - A run that starts within `ALERT_MIN_RUN_GAP_MINUTES` (default 10) of the previous one returns `skippedReason: "recent_run"`, so the backup schedulers cost nothing while the primary works.
 - Outside US market hours (09:30-16:45 New York time, Monday to Friday; the extra 45 minutes catch the closing price) a run makes no market-data call and returns `skippedReason` `weekend`, `before_open` or `after_close`. Undelivered notifications are still retried. Exchange holidays are not modelled; on a holiday the quote is the previous close, so nothing fires wrongly.
-- The free market API (Alpha Vantage) allows about 25 calls a day, shared with every user quote and trade. Every real provider call (cache misses only) is counted per UTC day in the database. The split, all configurable:
+- Two modes, reported in the summary as `quoteProvider` and `mode`:
+  - **`finnhub`, `every_run`** (when `FINNHUB_API_KEY` is set): every run checks every distinct active symbol, up to `ALERT_MAX_SYMBOLS_PER_RUN` (default 50 in this mode), with no daily budget and no pacing. Alert quotes never fall back to Alpha Vantage, so a Finnhub outage cannot spend its daily quota; failed symbols are listed in `failedSymbols` and retried next run.
+  - **`alphavantage`, `paced`** (no Finnhub key): the rest of this list.
+- The free market API (Alpha Vantage) allows about 25 calls a day, shared with every user quote and trade. Every real Alpha Vantage call (cache misses only) is counted per UTC day in the database; Finnhub calls are counted per minute instead. The split, all configurable:
   - `MARKET_DATA_DAILY_LIMIT` (default 25): what the provider allows a day.
   - `MARKET_DATA_TRADING_RESERVE` (default 15): calls the alert check never uses. It may only call while today's total, users included, is below 25 - 15 = 10 (`skippedReason: "trading_reserve"`).
   - `ALERT_DAILY_QUOTE_BUDGET` (default 10): the alert check's own cap (`"daily_quote_budget_used"`).
 - Pacing: what is left of the budget is spread evenly over the rest of the session, so most 15-minute calls return `skippedReason: "pacing"` (with `nextFetchAfter`) without requesting a quote. With the defaults and one active symbol about 10 runs a day fetch (every 45 minutes); with three or more symbols, about 5 runs fetch 2 symbols each (every 90 minutes). Symbols rotate least recently checked first (`ALERT_MAX_SYMBOLS_PER_RUN`, default 2).
 - With a paid data plan, raise `MARKET_DATA_DAILY_LIMIT`, `ALERT_DAILY_QUOTE_BUDGET` and `ALERT_MAX_SYMBOLS_PER_RUN` so every symbol is checked on every run.
-- The response is a JSON summary: `ran`, `skippedReason`, `market`, `symbolsChecked`, `skippedSymbols`, `failedSymbols`, alert counts, `quotes` (alert and provider usage, budget, reserve) and `nextFetchAfter`. It never includes alert owners or other user data.
+- The response is a JSON summary: `ran`, `skippedReason`, `quoteProvider`, `mode`, `market`, `symbolsChecked`, `skippedSymbols`, `failedSymbols`, alert counts, `quotes` (alert and provider usage, budget, reserve) and `nextFetchAfter`. It never includes alert owners or other user data.
 - Demo prices never trigger an alert.
 - The in-app notification is the record of delivery; the email is best-effort. If creating the notification fails it is retried, up to `ALERT_MAX_NOTIFY_ATTEMPTS` (default 3) times within 24 hours.
 

@@ -19,6 +19,7 @@ const JobStateModel = require('../models/job.state.model');
 const { runScheduledAlertCheck } = require('../services/alert.schedule');
 const { getUsMarketSession } = require('../utils/market.hours');
 const marketQuota = require('../utils/market.quota');
+const marketService = require('../services/market.service');
 
 jest.setTimeout(120000);
 
@@ -45,6 +46,8 @@ const ENV_KEYS = [
   'ALERT_MIN_RUN_GAP_MINUTES',
   'MARKET_DATA_DAILY_LIMIT',
   'MARKET_DATA_TRADING_RESERVE',
+  'FINNHUB_API_KEY',
+  'FINNHUB_MAX_CALLS_PER_MINUTE',
 ];
 
 // Lifts the budget and reserve so pacing never gets in the way of what a test is checking.
@@ -110,6 +113,8 @@ describe('runScheduledAlertCheck', () => {
       symbolsChecked: expect.arrayContaining(['AAPL', 'MSFT']),
       checkedCount: 2,
       triggeredCount: 1,
+      quoteProvider: 'alphavantage',
+      mode: 'paced',
       quotes: { alertUsedToday: 2, alertBudget: 10, providerDailyLimit: 25, tradingReserve: 15 },
     });
     expect(result.market).toMatchObject({ open: true });
@@ -282,5 +287,96 @@ describe('market-data call counter', () => {
     await marketQuota.recordProviderCall(day2);
     expect(await marketQuota.providerCallsToday(day2)).toBe(1);
     expect(await marketQuota.providerCallsToday(day1)).toBe(0); // the stored day moved on
+  });
+});
+
+describe('alerts with Finnhub as the quote provider', () => {
+  beforeEach(() => {
+    process.env.FINNHUB_API_KEY = 'fh-test-key';
+  });
+
+  it('checks every active symbol on every run, with no daily budget and no pacing', async () => {
+    process.env.ALERT_DAILY_QUOTE_BUDGET = '1'; // would stop the Alpha Vantage path at once
+    const symbols = ['A', 'B', 'C', 'D', 'E', 'F', 'G'];
+    for (const symbol of symbols) await createAlert({ symbol, target_price: 1000 });
+    const getQuote = quotes(Object.fromEntries(symbols.map((s) => [s, 1])));
+
+    const runs = [];
+    for (let run = 0; run < 3; run += 1) {
+      runs.push(await runScheduledAlertCheck({ now: minutesAfter(OPEN, run * 15), getQuote }));
+    }
+
+    for (const result of runs) {
+      expect(result).toMatchObject({ ran: true, skippedReason: null, quoteProvider: 'finnhub', mode: 'every_run' });
+      expect([...result.symbolsChecked].sort()).toEqual(symbols);
+      expect(result.skippedSymbols).toEqual([]);
+    }
+    expect(getQuote).toHaveBeenCalledTimes(21);
+    expect(runs[0].quotes).toMatchObject({ finnhubPerMinuteLimit: 50 });
+  });
+
+  it('caps a run at ALERT_MAX_SYMBOLS_PER_RUN (default 50 in this mode)', async () => {
+    for (let i = 0; i < 52; i += 1) await createAlert({ symbol: `S${i}`, target_price: 1000 });
+    const getQuote = jest.fn(async (symbol) => ({ symbol, price: 1, source: 'live' }));
+
+    const result = await runScheduledAlertCheck({ now: OPEN, getQuote });
+
+    expect(result.symbolsChecked).toHaveLength(50);
+    expect(result.skippedSymbols).toHaveLength(2);
+  });
+
+  it('still skips outside market hours and right after another run', async () => {
+    await createAlert();
+    const getQuote = quotes({ AAPL: 1 });
+
+    const first = await runScheduledAlertCheck({ now: OPEN, getQuote });
+    const tooSoon = await runScheduledAlertCheck({ now: minutesAfter(OPEN, 5), getQuote });
+    const closed = await runScheduledAlertCheck({ now: new Date('2026-12-12T16:00:00Z'), getQuote });
+
+    expect(closed).toMatchObject({ skippedReason: 'weekend', quoteProvider: 'finnhub', mode: 'every_run' });
+    expect(first.ran).toBe(true);
+    expect(tooSoon.skippedReason).toBe('recent_run');
+    expect(getQuote).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks for quotes without the Alpha Vantage fallback, so alerts never spend its daily quota', async () => {
+    await createAlert({ symbol: 'AAPL', target_price: 1000 });
+    const spy = jest.spyOn(marketService, 'getQuote').mockResolvedValue({ symbol: 'AAPL', price: 1, source: 'live' });
+
+    await runScheduledAlertCheck({ now: OPEN });
+
+    expect(spy).toHaveBeenCalledWith('AAPL', { fallback: false });
+    spy.mockRestore();
+  });
+});
+
+describe('Finnhub per-minute limiter', () => {
+  it('allows up to the limit in a minute, refuses the rest, and starts again the next minute', async () => {
+    process.env.FINNHUB_MAX_CALLS_PER_MINUTE = '5';
+    const minute = new Date('2026-12-09T15:04:10Z');
+
+    const allowed = [];
+    for (let i = 0; i < 7; i += 1) allowed.push(await marketQuota.reserveFinnhubCall(minute));
+
+    expect(allowed).toEqual([true, true, true, true, true, false, false]);
+    expect(await marketQuota.finnhubCallsThisMinute(minute)).toBe(5);
+    expect(await marketQuota.reserveFinnhubCall(new Date('2026-12-09T15:05:00Z'))).toBe(true);
+  });
+
+  it('never lets more than the limit through when many calls race (several instances)', async () => {
+    const minute = new Date('2026-12-09T15:06:30Z');
+
+    const results = await Promise.all(Array.from({ length: 80 }, () => marketQuota.reserveFinnhubCall(minute)));
+
+    expect(results.filter(Boolean)).toHaveLength(50); // default limit, under Finnhub's 60
+    expect(await marketQuota.finnhubCallsThisMinute(minute)).toBe(50);
+  });
+
+  it('is separate from the Alpha Vantage daily count', async () => {
+    const minute = new Date('2026-12-09T15:07:00Z');
+    await marketQuota.reserveFinnhubCall(minute);
+    await marketQuota.reserveFinnhubCall(minute);
+
+    expect(await marketQuota.providerCallsToday(minute)).toBe(0);
   });
 });
