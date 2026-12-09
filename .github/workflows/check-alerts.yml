@@ -12,9 +12,10 @@ name: Check price alerts
 # time in both winter (UTC-5) and summer (UTC-4); runs outside the session are skipped by
 # the endpoint itself. GitHub can delay or drop scheduled runs, hence "backup".
 #
-# The market-data provider's free plan allows about 25 calls a day, shared with every user
-# quote and trade. The endpoint keeps 15 of them for trading, caps its own use, and spreads
-# its quotes over the session; most calls return "pacing" without a quote (see README).
+# With FINNHUB_API_KEY set (production) every run quotes every active symbol from Finnhub
+# ("every_run" mode), so prices are checked every 15 minutes during US trading hours.
+# Without it, the endpoint falls back to Alpha Vantage's 25 calls a day: it keeps 15 for
+# trading and paces its own quotes, so most calls return "pacing" (see README).
 #
 # Required repository secrets (Settings -> Secrets and variables -> Actions):
 #   API_BASE_URL  e.g. https://ko-lski-investment-backend.vercel.app   (no trailing slash)
