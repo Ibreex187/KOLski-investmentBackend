@@ -42,4 +42,27 @@ async function valueHoldings({ cashBalance = 0, holdings = [], getQuote } = {}) 
   };
 }
 
-module.exports = { valueHoldings };
+// The headline figures, the same for GET /portfolio, the dashboard and analytics. Two
+// separate measures, never combined:
+//  * unrealized_pnl: market value - cost of the holdings still owned;
+//  * total_return: total value (cash + holdings) - net deposits (approved deposits -
+//    approved withdrawals), so it includes gains already taken from sales and is never
+//    moved by adding or withdrawing cash.
+function summarizeValuation({ valuation, cashBalance = 0, netDeposits = 0 }) {
+  const percentOf = (amount, base) => (base > 0 ? (amount / base) * 100 : 0);
+  const totalReturn = valuation.totalValue - netDeposits;
+  return {
+    cash_balance: Number(cashBalance || 0),
+    market_value: valuation.marketValue,
+    total_value: valuation.totalValue,
+    invested: valuation.invested,
+    unrealized_pnl: valuation.unrealizedPnl,
+    unrealized_pnl_percent: percentOf(valuation.unrealizedPnl, valuation.invested),
+    net_deposits: netDeposits,
+    total_return: totalReturn,
+    total_return_percent: percentOf(totalReturn, netDeposits),
+    unpriced_holdings: valuation.holdings.filter((h) => h.price_source === 'average_cost').length,
+  };
+}
+
+module.exports = { valueHoldings, summarizeValuation };

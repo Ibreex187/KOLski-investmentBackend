@@ -28,11 +28,8 @@ const portfolioSnapshotSchema = new mongoose.Schema({
     required: true,
     min: 0,
   },
-  profit_loss: {
-    type: Number,
-    required: true,
-    default: 0,
-  },
+  // Older snapshots also stored profit_loss (total value - cost, which counted cash as
+  // profit); returns are now worked out from total_value and the cash-flow records.
   captured_at: {
     type: Date,
     required: true,

@@ -7,10 +7,15 @@ const HoldingSchema = new mongoose.Schema({
     shares:{type:Number, required:true, min:0},
     average_price:{type:Number, required:true, min:0},
     sector:{type:String, trim:true},
-    market_value:{type:Number, default:0, min:0},
     logo_url:{type:String, default:''},
 
-}, {timestamps:true});
+}, {
+    timestamps:true,
+    // market_value was stored but never kept up to date; older documents may still hold it.
+    // Live values come from services/portfolio.valuation.js.
+    toJSON:{transform:(doc, ret) => { delete ret.market_value; return ret; }},
+    toObject:{transform:(doc, ret) => { delete ret.market_value; return ret; }},
+});
 
 HoldingSchema.index({portfolio_id:1, symbol:1}, {unique:true});
 

@@ -17,7 +17,8 @@ const {
   capturePortfolioSnapshot,
 } = require('../services/analytics.service');
 const { reconcilePortfolioState } = require('../services/reconciliation.service');
-const { valueHoldings } = require('../services/portfolio.valuation');
+const { valueHoldings, summarizeValuation } = require('../services/portfolio.valuation');
+const { loadCashFlows, netDepositsAt } = require('../services/cash.flows');
 const { success, error } = require('../utils/response');
 const { buildCreatedAtFilter } = require('../utils/date.range');
 const { logEmailFailure } = require('../utils/email.log');
@@ -58,12 +59,17 @@ async function buildPortfolioAnalyticsData(userId) {
   const holdings = await HoldingModel.find({ portfolio_id: portfolio._id });
   const marketService = require('../services/market.service');
   // Same valuation as GET /portfolio (services/portfolio.valuation.js).
-  const valuation = await valueHoldings({ cashBalance: portfolio.cash_balance, holdings });
-  const { totalValue, invested, unrealizedPnl } = valuation;
+  const [valuation, cashFlows] = await Promise.all([
+    valueHoldings({ cashBalance: portfolio.cash_balance, holdings }),
+    loadCashFlows(userId),
+  ]);
+  const { totalValue, invested } = valuation;
   const holdingAnalytics = valuation.holdings;
-
-  const profitLoss = totalValue - invested;
-  const profitLossPercent = invested > 0 ? ((profitLoss / invested) * 100) : 0;
+  const summary = summarizeValuation({
+    valuation,
+    cashBalance: portfolio.cash_balance,
+    netDeposits: netDepositsAt(cashFlows),
+  });
 
   const snapshotIntervalMs = Number(process.env.SNAPSHOT_INTERVAL_HOURS || 1) * 60 * 60 * 1000;
   const recentSnapshot = await PortfolioSnapshotModel.findOne({ user_id: userId })
@@ -79,11 +85,10 @@ async function buildPortfolioAnalyticsData(userId) {
       totalValue,
       cashBalance: portfolio.cash_balance,
       invested,
-      profitLoss,
     });
   }
 
-  const performanceHistory = await buildPerformanceHistory({ userId });
+  const performanceHistory = await buildPerformanceHistory({ userId, cashFlows });
   const returnsSummary = buildReturnsSummary({
     history: performanceHistory,
     currentValue: totalValue,
@@ -117,13 +122,7 @@ async function buildPortfolioAnalyticsData(userId) {
   });
 
   return {
-    cash_balance: portfolio.cash_balance,
-    total_value: totalValue,
-    invested,
-    profit_loss: profitLoss,
-    profit_loss_percent: profitLossPercent,
-    unrealized_pnl: unrealizedPnl,
-    unrealized_pnl_percent: invested > 0 ? (unrealizedPnl / invested) * 100 : 0,
+    ...summary,
     returns_summary: returnsSummary,
     benchmark_comparison: benchmarkComparison,
     risk_insights: riskInsights,
@@ -271,7 +270,8 @@ async function getPerformanceHistory(req, res) {
       return success(res, []);
     }
 
-    const history = await buildPerformanceHistory({ userId: req.user._id });
+    const cashFlows = await loadCashFlows(req.user._id);
+    const history = await buildPerformanceHistory({ userId: req.user._id, cashFlows });
     return success(res, history);
   } catch (err) {
     return error(res, err.message, 500);
@@ -313,22 +313,19 @@ async function getPortfolio(req, res) {
       return error(res, 'Portfolio not found', 404);
     }
     const { portfolio, holdings } = await portfolioService.getPortfolio(req.user._id);
-    // Valued live, exactly as the dashboard and analytics value them. The stored
-    // holding.market_value and portfolio.total_value / profit_loss are not kept up to date,
-    // so the live figures replace them in this response.
-    const valuation = await valueHoldings({ cashBalance: portfolio.cash_balance, holdings });
+    // Valued live, exactly as the dashboard and analytics value them.
+    const [valuation, cashFlows] = await Promise.all([
+      valueHoldings({ cashBalance: portfolio.cash_balance, holdings }),
+      loadCashFlows(req.user._id),
+    ]);
     return success(res, {
-      portfolio: { ...portfolio.toObject(), total_value: valuation.totalValue },
+      portfolio: portfolio.toObject(),
       holdings: holdings.map((h, index) => ({ ...h.toObject(), ...valuation.holdings[index] })),
-      summary: {
-        cash_balance: portfolio.cash_balance,
-        market_value: valuation.marketValue,
-        total_value: valuation.totalValue,
-        invested: valuation.invested,
-        unrealized_pnl: valuation.unrealizedPnl,
-        unrealized_pnl_percent: valuation.invested > 0 ? (valuation.unrealizedPnl / valuation.invested) * 100 : 0,
-        unpriced_holdings: valuation.holdings.filter((h) => h.price_source === 'average_cost').length,
-      },
+      summary: summarizeValuation({
+        valuation,
+        cashBalance: portfolio.cash_balance,
+        netDeposits: netDepositsAt(cashFlows),
+      }),
     });
   } catch (err) {
     const status = err.message === 'Portfolio not found' ? 404 : 500;

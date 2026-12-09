@@ -172,7 +172,7 @@ Behaviour worth knowing:
 - `DELETE /api/v1/sessions/:id`
 
 ### Portfolio + Analytics
-- `GET /api/v1/portfolio` (holdings valued at live prices, exactly as the dashboard and analytics value them: each holding has `live_price`, `market_value`, `unrealized_pnl`, `unrealized_pnl_percent` and `price_source` (`"market"`, or `"average_cost"` when its quote failed); `summary` has `total_value`, `market_value`, `invested`, `unrealized_pnl` and `unpriced_holdings`)
+- `GET /api/v1/portfolio` (holdings valued at live prices, exactly as the dashboard and analytics value them: each holding has `live_price`, `market_value`, `unrealized_pnl`, `unrealized_pnl_percent` and `price_source` (`"market"`, or `"average_cost"` when its quote failed); `summary` has the figures below)
 - `POST /api/v1/portfolio/buy`
 - `POST /api/v1/portfolio/sell`
 - `POST /api/v1/deposits/manual` (creates a pending manual deposit request)
@@ -183,6 +183,19 @@ Behaviour worth knowing:
 - `POST /api/v1/portfolio/reconcile`
 - `GET /api/v1/portfolio/transactions`
 - `GET /api/v1/portfolio/transactions/export?format=csv`
+
+Portfolio figures (`GET /portfolio` `summary`, the dashboard `summary` and the top level of `GET /portfolio/analytics` carry the same values):
+
+| Field | Meaning |
+|---|---|
+| `total_value` | cash + `market_value` |
+| `market_value`, `invested` | holdings at live prices, and their cost |
+| `unrealized_pnl` (`_percent`) | `market_value` - `invested`, on cost |
+| `net_deposits` | approved deposits - approved withdrawals, summed from the transaction records (pending and rejected requests excluded) |
+| `total_return` (`_percent`) | `total_value` - `net_deposits`, on net deposits (0 % when net deposits are 0 or less). Includes gains already taken from sales; adding or withdrawing cash never changes it |
+| `unpriced_holdings` | holdings valued at average cost because their quote failed |
+
+There is no combined `profit_loss`. The stored `total_value`, `profit_loss`, `profit_loss_percent`, `performance.unrealized_pnl`, `performance.total_return_pct` (portfolio) and `market_value` (holding) were never kept up to date and are no longer returned; `node scripts/unset-retired-valuation-fields.js` (dry run) or `--apply` deletes them from stored documents. Performance-history points carry `net_deposits` and `total_return` as of their date.
 
 ### Market
 - `GET /api/v1/market/quote/:symbol`

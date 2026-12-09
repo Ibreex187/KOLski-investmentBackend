@@ -23,6 +23,8 @@ function computeReconciliationSnapshot({ transactions = [] } = {}) {
   let realizedPnl = 0;
 
   for (const tx of sortTransactions(transactions)) {
+    // A pending request has not moved money yet, and a rejected (failed) one never will.
+    if (tx.status === 'pending' || tx.status === 'failed') continue;
     const type = tx.type;
     const symbol = String(tx.symbol || '').toUpperCase();
     const shares = Number(tx.shares || 0);

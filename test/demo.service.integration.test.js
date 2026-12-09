@@ -113,9 +113,21 @@ describe('resetDemoAccount', () => {
     const manualWithdrawals = await TransactionModel.find({ userId, type: 'withdrawal', 'metadata.withdrawal_flow': 'manual_bank_transfer' });
 
     expect(manualDeposits).toHaveLength(1);
-    expect(manualDeposits[0]).toMatchObject({ status: 'completed', total: 2500 });
+    expect(manualDeposits[0]).toMatchObject({ status: 'completed', total: 5000 });
     expect(manualWithdrawals).toHaveLength(1);
     expect(manualWithdrawals[0]).toMatchObject({ status: 'completed', total: 500 });
+  });
+
+  it('keeps the deposit and withdrawal records in step with the stored totals and cash', async () => {
+    const { userId } = await demoService.resetDemoAccount();
+    const portfolio = await PortfolioModel.findOne({ user_id: userId });
+    const records = await TransactionModel.find({ userId, status: 'completed' });
+    const sum = (type) => records.filter((t) => t.type === type).reduce((total, t) => total + t.total, 0);
+
+    expect(sum('deposit')).toBe(portfolio.total_deposited);
+    expect(sum('withdrawal')).toBe(portfolio.total_withdrawn);
+    const cash = sum('deposit') - sum('withdrawal') - sum('buy') + sum('sell');
+    expect(cash).toBeCloseTo(portfolio.cash_balance, 2);
   });
 
   it('seeds a believable performance history', async () => {

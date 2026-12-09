@@ -51,9 +51,10 @@ const SCRIPT = [
   { d: 33, type: 'buy', symbol: 'TSLA', name: 'Tesla, Inc.', sector: 'Consumer Discretionary', shares: 6, price: 205.10 },
   { d: 28, type: 'sell', symbol: 'TSLA', shares: 1, price: 221.40 },
   { d: 25, type: 'buy', symbol: 'JPM', name: 'JPMorgan Chase & Co.', sector: 'Financials', shares: 10, price: 187.40 },
-  { d: 18, type: 'deposit', total: 5000 },
+  // Shown as reviewed manual bank transfers on the Deposits / Withdrawals pages.
+  { d: 18, type: 'deposit', total: 5000, manual: { ref: 'DEMO-BANK-REF-2201', settle: 'DEMO-SETTLE-1' } },
   { d: 14, type: 'buy', symbol: 'JNJ', name: 'Johnson & Johnson', sector: 'Healthcare', shares: 15, price: 152.10 },
-  { d: 7, type: 'withdrawal', total: 500 },
+  { d: 7, type: 'withdrawal', total: 500, manual: { ref: 'DEMO-DEST-1187', settle: 'DEMO-SETTLE-2' } },
   { d: 3, type: 'buy', symbol: 'AAPL', name: 'Apple Inc.', sector: 'Technology', shares: 3, price: 175.90 },
 ];
 
@@ -209,7 +210,24 @@ async function seedTransactions(user, portfolio) {
       updatedAt: daysAgo(step.d),
     };
 
-    if (step.type === 'deposit' || step.type === 'withdrawal') {
+    if ((step.type === 'deposit' || step.type === 'withdrawal') && step.manual) {
+      // A reviewed manual transfer, tagged the way the Deposits / Withdrawals pages read
+      // them. It is part of SCRIPT, so it is counted in the cash balance like any other.
+      const isDeposit = step.type === 'deposit';
+      payload.total = step.total;
+      payload.reference_id = `demo-seed-manual-${step.type}-1`;
+      payload.metadata = {
+        [isDeposit ? 'deposit_flow' : 'withdrawal_flow']: 'manual_bank_transfer',
+        source: isDeposit ? 'deposits.manual' : 'withdrawals.manual',
+        currency: 'USD',
+        [isDeposit ? 'transfer_reference' : 'destination_reference']: step.manual.ref,
+        idempotency_key: `demo-seed-manual-${step.type}-1`,
+        submitted_at: daysAgo(step.d),
+        approved_by: 'demo-admin',
+        approved_at: daysAgo(step.d),
+        bank_settlement_ref: step.manual.settle,
+      };
+    } else if (step.type === 'deposit' || step.type === 'withdrawal') {
       payload.total = step.total;
       payload.metadata = { source: 'demo.seed' };
     } else if (step.type === 'buy') {
@@ -229,53 +247,6 @@ async function seedTransactions(user, portfolio) {
 
     await TransactionModel.create([payload]);
   }
-
-  // A couple of already-reviewed manual deposit/withdrawal records, so those pages
-  // (which read the same Transaction collection with a manual_bank_transfer flow tag)
-  // have something to show too.
-  await TransactionModel.create({
-    userId: user._id,
-    symbol: 'CASH',
-    type: 'deposit',
-    total: 2500,
-    status: 'completed',
-    reference_id: 'demo-seed-manual-deposit-1',
-    createdAt: daysAgo(20),
-    updatedAt: daysAgo(19),
-    metadata: {
-      deposit_flow: 'manual_bank_transfer',
-      source: 'deposits.manual',
-      currency: 'USD',
-      transfer_reference: 'DEMO-BANK-REF-2201',
-      idempotency_key: 'demo-seed-manual-deposit-1',
-      submitted_at: daysAgo(20),
-      approved_by: 'demo-admin',
-      approved_at: daysAgo(19),
-      bank_settlement_ref: 'DEMO-SETTLE-1',
-    },
-  });
-
-  await TransactionModel.create({
-    userId: user._id,
-    symbol: 'CASH',
-    type: 'withdrawal',
-    total: 500,
-    status: 'completed',
-    reference_id: 'demo-seed-manual-withdrawal-1',
-    createdAt: daysAgo(7),
-    updatedAt: daysAgo(7),
-    metadata: {
-      withdrawal_flow: 'manual_bank_transfer',
-      source: 'withdrawals.manual',
-      currency: 'USD',
-      destination_reference: 'DEMO-DEST-1187',
-      idempotency_key: 'demo-seed-manual-withdrawal-1',
-      submitted_at: daysAgo(7),
-      approved_by: 'demo-admin',
-      approved_at: daysAgo(7),
-      bank_settlement_ref: 'DEMO-SETTLE-2',
-    },
-  });
 }
 
 // One daily snapshot per day of the script's window. Book value (cash + cost basis)
@@ -292,7 +263,6 @@ async function seedSnapshots(user, portfolio) {
     walk = Math.max(-0.08, Math.min(0.08, walk + (rand() - 0.5) * 0.015));
     const marketValue = toMoney(state.invested * (1 + walk));
     const totalValue = toMoney(state.cash + marketValue);
-    const profitLoss = toMoney(totalValue - state.invested);
 
     docs.push({
       user_id: user._id,
@@ -300,7 +270,6 @@ async function seedSnapshots(user, portfolio) {
       total_value: totalValue,
       cash_balance: state.cash,
       invested: state.invested,
-      profit_loss: profitLoss,
       captured_at: daysAgo(d),
     });
   }
@@ -314,7 +283,7 @@ async function seedNotifications(user) {
     { d: 3, read: false, type: 'trade', title: 'Stock Purchase Confirmation', message: 'You purchased 3 shares of AAPL at 175.90.', data: { symbol: 'AAPL', action: 'buy' } },
     { d: 7, read: true, type: 'withdrawal', title: 'Withdrawal Approved', message: 'Your withdrawal of $500.00 was approved.', data: {} },
     { d: 14, read: true, type: 'trade', title: 'Stock Purchase Confirmation', message: 'You purchased 15 shares of JNJ at 152.10.', data: { symbol: 'JNJ', action: 'buy' } },
-    { d: 20, read: true, type: 'deposit', title: 'Deposit Approved', message: 'Your deposit of $2,500.00 was approved.', data: {} },
+    { d: 18, read: true, type: 'deposit', title: 'Deposit Approved', message: 'Your deposit of $5,000.00 was approved.', data: {} },
   ];
 
   for (const item of items) {

@@ -27,6 +27,19 @@ describe('Reconciliation service', () => {
     ]);
   });
 
+  it('ignores pending and rejected deposit/withdrawal requests', () => {
+    const snapshot = computeReconciliationSnapshot({
+      transactions: [
+        ...transactions,
+        { type: 'deposit', total: 5000, status: 'pending', createdAt: '2026-04-05T10:00:00Z' },
+        { type: 'deposit', total: 700, status: 'failed', createdAt: '2026-04-05T11:00:00Z' },
+        { type: 'withdrawal', total: 50, status: 'pending', createdAt: '2026-04-05T12:00:00Z' },
+      ],
+    });
+
+    expect(snapshot).toMatchObject({ cash_balance: 640, total_deposited: 1000, total_withdrawn: 100 });
+  });
+
   it('should detect portfolio mismatches from the transaction ledger', () => {
     const summary = buildReconciliationSummary({
       portfolio: {

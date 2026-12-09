@@ -1,5 +1,6 @@
 const mongoose = require('mongoose');
 const PortfolioSnapshotModel = require('../models/portfolio.snapshot.model');
+const { netDepositsAt } = require('./cash.flows');
 
 const RETURN_PERIODS = {
   day: 1,
@@ -343,8 +344,13 @@ function buildDashboardPayload({
       cash_balance: roundTo(analytics.cash_balance),
       total_value: roundTo(analytics.total_value),
       invested: roundTo(analytics.invested),
-      profit_loss: roundTo(analytics.profit_loss),
-      profit_loss_percent: roundTo(analytics.profit_loss_percent),
+      market_value: roundTo(analytics.market_value),
+      unrealized_pnl: roundTo(analytics.unrealized_pnl),
+      unrealized_pnl_percent: roundTo(analytics.unrealized_pnl_percent),
+      net_deposits: roundTo(analytics.net_deposits),
+      total_return: roundTo(analytics.total_return),
+      total_return_percent: roundTo(analytics.total_return_percent),
+      unpriced_holdings: analytics.unpriced_holdings || 0,
       unread_notifications: unreadCount,
       active_alerts: activeAlerts,
       triggered_alerts: triggeredAlerts,
@@ -388,7 +394,9 @@ function buildDashboardPayload({
   };
 }
 
-async function buildPerformanceHistory({ userId, snapshots } = {}) {
+// Snapshots, oldest first. Each point also carries net_deposits as of its date and
+// total_return (total value - net deposits) when cash flows are given.
+async function buildPerformanceHistory({ userId, snapshots, cashFlows } = {}) {
   let snapshotList = snapshots;
 
   if (!snapshotList) {
@@ -408,16 +416,22 @@ async function buildPerformanceHistory({ userId, snapshots } = {}) {
 
   return [...snapshotList]
     .sort((a, b) => new Date(a.captured_at) - new Date(b.captured_at))
-    .map((snapshot) => ({
-      date: new Date(snapshot.captured_at).toISOString(),
-      total_value: snapshot.total_value,
-      cash_balance: snapshot.cash_balance,
-      invested: snapshot.invested,
-      profit_loss: snapshot.profit_loss,
-    }));
+    .map((snapshot) => {
+      const point = {
+        date: new Date(snapshot.captured_at).toISOString(),
+        total_value: snapshot.total_value,
+        cash_balance: snapshot.cash_balance,
+        invested: snapshot.invested,
+      };
+      if (cashFlows) {
+        point.net_deposits = roundTo(netDepositsAt(cashFlows, snapshot.captured_at));
+        point.total_return = roundTo(snapshot.total_value - point.net_deposits);
+      }
+      return point;
+    });
 }
 
-async function capturePortfolioSnapshot({ userId, portfolioId, totalValue, cashBalance, invested, profitLoss }) {
+async function capturePortfolioSnapshot({ userId, portfolioId, totalValue, cashBalance, invested }) {
   if (!userId || !portfolioId) {
     throw new Error('userId and portfolioId are required');
   }
@@ -432,7 +446,6 @@ async function capturePortfolioSnapshot({ userId, portfolioId, totalValue, cashB
     total_value: totalValue,
     cash_balance: cashBalance,
     invested,
-    profit_loss: profitLoss,
     captured_at: new Date(),
   });
 }

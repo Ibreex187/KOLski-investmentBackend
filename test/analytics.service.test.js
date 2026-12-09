@@ -21,24 +21,28 @@ describe('Analytics service', () => {
         total_value: 1200,
         cash_balance: 200,
         invested: 1000,
-        profit_loss: 200,
         captured_at: new Date('2026-04-08T10:00:00Z'),
       },
       {
         total_value: 1100,
         cash_balance: 150,
         invested: 950,
-        profit_loss: 150,
         captured_at: new Date('2026-04-07T10:00:00Z'),
       },
     ];
 
-    const history = await buildPerformanceHistory({ snapshots });
+    // 1000 deposited before both snapshots, 50 more between them.
+    const cashFlows = [
+      { date: new Date('2026-04-01T10:00:00Z'), amount: 1000 },
+      { date: new Date('2026-04-07T12:00:00Z'), amount: 50 },
+    ];
+    const history = await buildPerformanceHistory({ snapshots, cashFlows });
 
     expect(history.length).toBe(2);
     expect(history[0]).toHaveProperty('date');
-    expect(history[0]).toHaveProperty('total_value', 1100);
-    expect(history[1]).toHaveProperty('profit_loss', 200);
+    expect(history[0]).toMatchObject({ total_value: 1100, net_deposits: 1000, total_return: 100 });
+    expect(history[1]).toMatchObject({ total_value: 1200, net_deposits: 1050, total_return: 150 });
+    expect(history[1]).not.toHaveProperty('profit_loss');
   });
 
   it('should read snapshots from the model when not provided directly', async () => {

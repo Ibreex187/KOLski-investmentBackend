@@ -93,7 +93,11 @@ describe('GET /portfolio values holdings exactly like the dashboard', () => {
       unrealized_pnl: 140,
       unpriced_holdings: 1,
     });
-    expect(portfolio.body.data.portfolio.total_value).toBe(940);
+    expect(portfolio.body.data.summary.total_value).toBe(940);
+    // The stored, never-updated valuation fields are gone from the response.
+    expect(portfolio.body.data.portfolio).not.toHaveProperty('total_value');
+    expect(portfolio.body.data.portfolio).not.toHaveProperty('profit_loss');
+    expect(portfolio.body.data.holdings[0]).toHaveProperty('market_value');
   });
 
   it('marks a holding whose quote failed as valued at average cost', async () => {
