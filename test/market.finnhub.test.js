@@ -2,9 +2,10 @@
 // NODE_ENV is flipped to "production" because the test environment serves fixture quotes.
 
 jest.mock('axios', () => ({ get: jest.fn() }));
-jest.mock('../utils/redis', () => ({
-  safeGet: jest.fn().mockResolvedValue(null),
-  safeSet: jest.fn().mockResolvedValue(undefined),
+jest.mock('../utils/market.cache', () => ({
+  ...jest.requireActual('../utils/market.cache'),
+  readCache: jest.fn().mockResolvedValue(null),
+  writeCache: jest.fn().mockResolvedValue(undefined),
 }));
 jest.mock('../utils/market.quota', () => ({
   recordProviderCall: jest.fn().mockResolvedValue(undefined),
@@ -105,6 +106,9 @@ describe('quote provider', () => {
       lastUpdated: '2025-12-09',
       source: 'live',
       provider: 'finnhub',
+      cache: 'miss',
+      stale: false,
+      fetchedAt: expect.any(Date),
     });
     expect(marketQuota.recordProviderCall).not.toHaveBeenCalled(); // not an Alpha Vantage call
   });

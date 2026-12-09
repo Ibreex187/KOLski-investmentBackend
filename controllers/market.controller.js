@@ -1,5 +1,5 @@
 const mongoose = require('mongoose');
-const { getQuote, searchSymbol, getHistoricalDataWithMeta } = require('../services/market.service');
+const { getQuote, searchSymbolWithMeta, getHistoricalDataWithMeta } = require('../services/market.service');
 const PortfolioModel = require('../models/portfolio.model.js');
 const HoldingModel = require('../models/holding.model.js');
 const { success, error } = require('../utils/response');
@@ -39,14 +39,15 @@ const fetchSearch = async (req, res) => {
     return error(res, 'Search query is required', 400);
   }
   try {
-    const results = await searchSymbol(q);
+    const { results, cache, stale, fetchedAt } = await searchSymbolWithMeta(q);
     if (!results.length) {
       return error(res, 'No results found', 404);
     }
     if (isTestEnv) {
       return res.status(200).json(results);
     }
-    return success(res, results);
+    // cache: 'hit' means no provider call; stale: true means the provider failed.
+    return res.status(200).json({ success: true, data: results, cache, stale, fetchedAt });
   } catch (err) {
     return respondWithMarketError(res, err);
   }
@@ -59,13 +60,13 @@ const fetchHistoricalData = async (req, res) => {
     return error(res, 'Symbol is required', 400);
   }
   try {
-    const { history, stale, fetchedAt } = await getHistoricalDataWithMeta(symbol.toUpperCase());
+    const { history, cache, stale, fetchedAt } = await getHistoricalDataWithMeta(symbol.toUpperCase());
     if (isTestEnv) {
       return res.status(200).json(history);
     }
     // data stays the plain array clients already read; stale and fetchedAt sit beside it.
     // stale: true means the provider failed and this is the last cached copy.
-    return res.status(200).json({ success: true, data: history, stale, fetchedAt });
+    return res.status(200).json({ success: true, data: history, cache, stale, fetchedAt });
   } catch (err) {
     return respondWithMarketError(res, err);
   }

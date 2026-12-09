@@ -117,6 +117,9 @@ describe('runScheduledAlertCheck', () => {
       mode: 'paced',
       quotes: { alertUsedToday: 2, alertBudget: 10, providerDailyLimit: 25, tradingReserve: 15 },
     });
+    expect(Object.keys(result.quotes).sort()).toEqual(
+      ['alertBudget', 'alertUsedToday', 'alphaVantageUsedToday', 'providerDailyLimit', 'tradingReserve']
+    );
     expect(result.market).toMatchObject({ open: true });
     expect(JSON.parse(JSON.stringify(result))).toEqual(result);
   });
@@ -211,7 +214,7 @@ describe('runScheduledAlertCheck', () => {
 
     expect(one.symbolsChecked).toHaveLength(1);
     expect(none).toMatchObject({ ran: false, skippedReason: 'trading_reserve' });
-    expect(none.quotes).toMatchObject({ providerUsedToday: 10, alertUsedToday: 1 });
+    expect(none.quotes).toMatchObject({ alphaVantageUsedToday: 10, alertUsedToday: 1 });
     expect(getQuote).toHaveBeenCalledTimes(1);
   });
 
@@ -315,6 +318,21 @@ describe('alerts with Finnhub as the quote provider', () => {
     expect(runs[0].quotes).toMatchObject({ finnhubPerMinuteLimit: 50 });
   });
 
+  it("reports only Finnhub usage and Alpha Vantage's daily count, never the paced budget", async () => {
+    await createAlert({ symbol: 'AAPL', target_price: 1000 });
+    for (let i = 0; i < 3; i += 1) await marketQuota.recordProviderCall(OPEN);
+    for (let i = 0; i < 4; i += 1) await marketQuota.reserveFinnhubCall(OPEN);
+
+    const ran = await runScheduledAlertCheck({ now: OPEN, getQuote: quotes({ AAPL: 1 }) });
+    const skipped = await runScheduledAlertCheck({ now: minutesAfter(OPEN, 1), getQuote: quotes({ AAPL: 1 }) });
+
+    for (const result of [ran, skipped]) {
+      expect(result.quotes).toEqual({ finnhubUsedThisMinute: expect.any(Number), finnhubPerMinuteLimit: 50, alphaVantageUsedToday: 3 });
+    }
+    expect(ran.quotes.finnhubUsedThisMinute).toBe(4); // the stub quote function makes no real call
+    expect(skipped.skippedReason).toBe('recent_run');
+  });
+
   it('caps a run at ALERT_MAX_SYMBOLS_PER_RUN (default 50 in this mode)', async () => {
     for (let i = 0; i < 52; i += 1) await createAlert({ symbol: `S${i}`, target_price: 1000 });
     const getQuote = jest.fn(async (symbol) => ({ symbol, price: 1, source: 'live' }));
@@ -339,13 +357,23 @@ describe('alerts with Finnhub as the quote provider', () => {
     expect(getQuote).toHaveBeenCalledTimes(1);
   });
 
+  it('never fires an alert on a stale cached price', async () => {
+    await createAlert({ symbol: 'AAPL', target_price: 180, direction: 'above' });
+    const getQuote = jest.fn(async (symbol) => ({ symbol, price: 500, source: 'live', stale: true }));
+
+    const result = await runScheduledAlertCheck({ now: OPEN, getQuote });
+
+    expect(result).toMatchObject({ ran: true, triggeredCount: 0, failedSymbols: ['AAPL'] });
+    expect(await PriceAlertModel.countDocuments({ status: 'active' })).toBe(1);
+  });
+
   it('asks for quotes without the Alpha Vantage fallback, so alerts never spend its daily quota', async () => {
     await createAlert({ symbol: 'AAPL', target_price: 1000 });
     const spy = jest.spyOn(marketService, 'getQuote').mockResolvedValue({ symbol: 'AAPL', price: 1, source: 'live' });
 
     await runScheduledAlertCheck({ now: OPEN });
 
-    expect(spy).toHaveBeenCalledWith('AAPL', { fallback: false });
+    expect(spy).toHaveBeenCalledWith('AAPL', { fallback: false, allowStale: false });
     spy.mockRestore();
   });
 });

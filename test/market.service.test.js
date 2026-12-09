@@ -2,13 +2,14 @@
 // These tests flip NODE_ENV to "production" (Jest sets "test") and mock the provider.
 
 jest.mock('axios', () => ({ get: jest.fn() }));
-jest.mock('../utils/redis', () => ({
-  safeGet: jest.fn().mockResolvedValue(null),
-  safeSet: jest.fn().mockResolvedValue(undefined),
+jest.mock('../utils/market.cache', () => ({
+  ...jest.requireActual('../utils/market.cache'),
+  readCache: jest.fn().mockResolvedValue(null),
+  writeCache: jest.fn().mockResolvedValue(undefined),
 }));
 
 const axios = require('axios');
-const redis = require('../utils/redis');
+const marketCache = require('../utils/market.cache');
 const marketService = require('../services/market.service');
 
 const { getQuote, searchSymbol, getHistoricalData, MarketDataUnavailableError } = marketService;
@@ -32,8 +33,8 @@ describe('market.service outside the test environment', () => {
     process.env.ALPHA_VANTAGE_KEY = 'test-key';
     delete process.env.ALLOW_DEMO_MARKET_DATA;
     axios.get.mockReset();
-    redis.safeGet.mockReset().mockResolvedValue(null);
-    redis.safeSet.mockReset().mockResolvedValue(undefined);
+    marketCache.readCache.mockReset().mockResolvedValue(null);
+    marketCache.writeCache.mockReset().mockResolvedValue(undefined);
   });
 
   afterAll(() => {
@@ -51,15 +52,18 @@ describe('market.service outside the test environment', () => {
         expect.any(String),
         expect.objectContaining({ timeout: expect.any(Number) })
       );
-      expect(redis.safeSet).toHaveBeenCalledWith('quote:AAPL', expect.any(String), 'EX', 60);
+      expect(quote).toMatchObject({ cache: 'miss', stale: false });
+      expect(marketCache.writeCache).toHaveBeenCalledWith('quote:AAPL', expect.objectContaining({ price: 190.12 }), 24 * 60 * 60, expect.any(Date));
     });
 
     it('serves a cached quote without calling the provider', async () => {
-      redis.safeGet.mockResolvedValue(JSON.stringify({ symbol: 'AAPL', price: 150, source: 'live' }));
+      marketCache.readCache.mockResolvedValue({
+        value: { symbol: 'AAPL', price: 150, source: 'live' }, fetchedAt: new Date(), ageSeconds: 5, fresh: true,
+      });
 
       const quote = await getQuote('AAPL');
 
-      expect(quote.price).toBe(150);
+      expect(quote).toMatchObject({ price: 150, cache: 'hit', stale: false });
       expect(axios.get).not.toHaveBeenCalled();
     });
 
@@ -93,7 +97,7 @@ describe('market.service outside the test environment', () => {
       });
 
       await expect(getQuote('AAPL')).rejects.toBeInstanceOf(MarketDataUnavailableError);
-      expect(redis.safeSet).not.toHaveBeenCalled();
+      expect(marketCache.writeCache).not.toHaveBeenCalled();
     });
 
     it('rejects for an unknown symbol (empty quote)', async () => {

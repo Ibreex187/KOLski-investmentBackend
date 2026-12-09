@@ -104,6 +104,10 @@ async function fetchQuotes(symbols, getQuote) {
       if (quote?.source === 'demo') {
         throw new marketService.MarketDataUnavailableError('Demo prices are not used for alerts');
       }
+      // Nor may an old cached price served while the provider is down.
+      if (quote?.stale === true) {
+        throw new marketService.MarketDataUnavailableError(`No current price for ${symbol}`);
+      }
       const price = quote?.price;
       if (typeof price !== 'number' || !Number.isFinite(price) || price <= 0) {
         throw new marketService.MarketDataUnavailableError(`No valid price for ${symbol}`);

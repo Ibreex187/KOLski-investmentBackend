@@ -18,12 +18,18 @@ handling would still require — this project stops well short of that.
 
 1. Copy `.env.example` to `.env`.
 2. Set `DATABASE_URI` and `JWT_SECRET`. The server will not start without `JWT_SECRET`, and in production it rejects placeholder values such as `change-me`.
-3. Add `FINNHUB_API_KEY` (free plan, 60 calls a minute) for live quotes and `ALPHA_VANTAGE_KEY` for symbol search, daily history, and quotes when there is no Finnhub key or a Finnhub request fails (429, 5xx, timeout). The Finnhub key is sent in the `X-Finnhub-Token` header, never in a URL. Finnhub calls are kept under `FINNHUB_MAX_CALLS_PER_MINUTE` (default 50) across all instances; over it, quotes come from the 60-second cache or answer `503`. Each quote says which provider served it (`provider: "finnhub"` or `"alphavantage"`). Without a working provider (no key, or down, or rate limited) market endpoints return `503 MARKET_DATA_UNAVAILABLE` and trades are refused; the app never invents prices. For a demo without a key, set `ALLOW_DEMO_MARKET_DATA=true` to get fixed data labelled `source: "demo"`.
+3. Add `FINNHUB_API_KEY` (free plan, 60 calls a minute) for live quotes and `ALPHA_VANTAGE_KEY` for symbol search, daily history, and quotes when there is no Finnhub key or a Finnhub request fails (429, 5xx, timeout). The Finnhub key is sent in the `X-Finnhub-Token` header, never in a URL. Finnhub calls are kept under `FINNHUB_MAX_CALLS_PER_MINUTE` (default 50) across all instances; over it, quotes come from the cache or answer `503`. Each quote says which provider served it (`provider: "finnhub"` or `"alphavantage"`). Without a working provider (no key, or down, or rate limited) market endpoints return `503 MARKET_DATA_UNAVAILABLE` and trades are refused; the app never invents prices. For a demo without a key, set `ALLOW_DEMO_MARKET_DATA=true` to get fixed data labelled `source: "demo"`.
 4. Run `npm install`.
 
-Redis is optional in local development. If Redis is not running, the app starts normally and skips cache reads and writes. Note: `utils/redis.js` connects to `127.0.0.1:6379` and does not read `REDIS_URL`, so on Vercel the 60-second quote cache is not active.
+Market data is cached in MongoDB, in the `market_cache` collection ([utils/market.cache.js](utils/market.cache.js)), shared by every serverless instance; there is no Redis. Each entry is served without a provider call while fresh, and kept longer (a TTL index deletes it after that) so it can be served with `"stale": true` when the provider fails:
 
-Daily history (`TIME_SERIES_DAILY`) is cached in MongoDB instead, in the `market_cache` collection, so it works on Vercel without Redis. A copy is served without calling Alpha Vantage for `HISTORY_CACHE_SECONDS` (default 21600, 6 hours) and kept for 7 days (a TTL index removes it after that). If Alpha Vantage fails (limit, outage, timeout) and any copy exists, even an expired one, `GET /market/history/:symbol` answers `200` with that copy and `"stale": true`; the response also carries `fetchedAt`. Only with no copy at all does it answer `503`. Each dashboard or analytics load needs SPY history for the benchmark, so this turns one Alpha Vantage call per load into at most one per symbol every 6 hours.
+| Data | Fresh for | Kept | Served stale when the provider fails |
+|---|---|---|---|
+| Quotes (Finnhub, or Alpha Vantage fallback) | `QUOTE_CACHE_SECONDS` (default 60) | 1 day | only if under 15 minutes old; never for trades or alerts |
+| Symbol search, per normalised query (trimmed, lower case, single spaces) | `SEARCH_CACHE_SECONDS` (default 86400, 24 hours) | 7 days | any copy; empty results are not cached |
+| Daily history | `HISTORY_CACHE_SECONDS` (default 21600, 6 hours) | 7 days | any copy |
+
+Quote, search and history responses carry `cache` (`"hit"`: no provider call, or `"miss"`), `stale` and `fetchedAt`. A trade or alert never acts on a stale quote: it answers `503` instead. With no copy at all, a failed provider still means `503`. Without a database connection the cache is skipped.
 MongoDB is required for full functionality, but `npm run dev` now defaults to a degraded startup mode when Atlas is unreachable so local work on health/docs or non-DB changes is not blocked.
 
 ## Run
@@ -54,8 +60,7 @@ This backend is configured to run on Vercel using the serverless handler at `api
 	- `CORS_ALLOWED_HEADERS=Content-Type,Authorization`
 	- `FINNHUB_API_KEY` (live quotes)
 	- `ALPHA_VANTAGE_KEY` (search, history, quote fallback)
-	- `REDIS_URL` (optional; not read yet, see above)
-	- `HISTORY_CACHE_SECONDS` (optional, default 21600)
+	- `QUOTE_CACHE_SECONDS`, `SEARCH_CACHE_SECONDS`, `HISTORY_CACHE_SECONDS` (optional; defaults 60, 86400, 21600)
 6. Deploy.
 
 After deployment, test these endpoints:
@@ -114,7 +119,7 @@ Behaviour worth knowing:
   - `ALERT_DAILY_QUOTE_BUDGET` (default 10): the alert check's own cap (`"daily_quote_budget_used"`).
 - Pacing: what is left of the budget is spread evenly over the rest of the session, so most 15-minute calls return `skippedReason: "pacing"` (with `nextFetchAfter`) without requesting a quote. With the defaults and one active symbol about 10 runs a day fetch (every 45 minutes); with three or more symbols, about 5 runs fetch 2 symbols each (every 90 minutes). Symbols rotate least recently checked first (`ALERT_MAX_SYMBOLS_PER_RUN`, default 2).
 - With a paid data plan, raise `MARKET_DATA_DAILY_LIMIT`, `ALERT_DAILY_QUOTE_BUDGET` and `ALERT_MAX_SYMBOLS_PER_RUN` so every symbol is checked on every run.
-- The response is a JSON summary: `ran`, `skippedReason`, `quoteProvider`, `mode`, `market`, `symbolsChecked`, `skippedSymbols`, `failedSymbols`, alert counts, `quotes` (alert and provider usage, budget, reserve) and `nextFetchAfter`. It never includes alert owners or other user data.
+- The response is a JSON summary: `ran`, `skippedReason`, `quoteProvider`, `mode`, `market`, `symbolsChecked`, `skippedSymbols`, `failedSymbols`, alert counts, `quotes` and `nextFetchAfter`. `quotes` holds only what applies to the mode: in `every_run` mode `finnhubUsedThisMinute`, `finnhubPerMinuteLimit` and `alphaVantageUsedToday`; in `paced` mode `alertUsedToday`, `alertBudget`, `alphaVantageUsedToday`, `providerDailyLimit` and `tradingReserve`. It never includes alert owners or other user data.
 - Demo prices never trigger an alert.
 - The in-app notification is the record of delivery; the email is best-effort. If creating the notification fails it is retried, up to `ALERT_MAX_NOTIFY_ATTEMPTS` (default 3) times within 24 hours.
 

@@ -3,10 +3,6 @@
 // fixture history.
 
 jest.mock('axios', () => ({ get: jest.fn() }));
-jest.mock('../utils/redis', () => ({
-  safeGet: jest.fn().mockResolvedValue(null),
-  safeSet: jest.fn().mockResolvedValue(undefined),
-}));
 
 const axios = require('axios');
 const { startMemoryMongo, stopMemoryMongo } = require('./helpers/memory.mongo');

@@ -1,7 +1,5 @@
 const axios = require('axios');
-const mongoose = require('mongoose');
-const redis = require('../utils/redis');
-const MarketCacheModel = require('../models/market.cache.model');
+const { cacheSeconds, readCache, writeCache } = require('../utils/market.cache');
 const { recordProviderCall, reserveFinnhubCall } = require('../utils/market.quota');
 
 // Providers:
@@ -14,6 +12,17 @@ const BASE_URL = 'https://www.alphavantage.co/query';
 const FINNHUB_QUOTE_URL = 'https://finnhub.io/api/v1/quote';
 const REQUEST_TIMEOUT_MS = 8000;
 const FINNHUB_TIMEOUT_MS = 5000;
+
+// Cache (utils/market.cache.js, MongoDB): how long a copy is served without a provider call,
+// and how long it is kept for use, marked stale, when the provider fails.
+const DAY = 24 * 60 * 60;
+const quoteFreshSeconds = () => cacheSeconds('QUOTE_CACHE_SECONDS', 60);
+const QUOTE_KEEP_SECONDS = DAY;
+const QUOTE_STALE_MAX_SECONDS = 15 * 60; // older quotes are never served
+const searchFreshSeconds = () => cacheSeconds('SEARCH_CACHE_SECONDS', DAY);
+const SEARCH_KEEP_SECONDS = 7 * DAY;
+const historyFreshSeconds = () => cacheSeconds('HISTORY_CACHE_SECONDS', 6 * 60 * 60);
+const HISTORY_KEEP_SECONDS = 7 * DAY;
 
 // Evaluated per call (not at import) so tests and runtime config changes take effect.
 const isTestEnv = () => process.env.NODE_ENV === 'test';
@@ -77,11 +86,6 @@ function getDemoHistory(symbol) {
 // `Information` field instead of data, so "no data in the payload" means "unavailable".
 function describeProviderProblem(data) {
   return data?.Note || data?.Information || data?.['Error Message'] || null;
-}
-
-async function readCache(cacheKey) {
-  const cached = await redis.safeGet(cacheKey);
-  return cached ? JSON.parse(cached) : null;
 }
 
 async function fetchProvider(params) {
@@ -202,22 +206,28 @@ async function fetchAlphaVantageQuote(symbol) {
 // Vantage unless options.fallback is false (the alert check passes false so it can never
 // spend Alpha Vantage's small daily quota). An unknown symbol or our own per-minute limit
 // does not fall back.
+//
+// Every quote carries cache ('hit' or 'miss'), stale and fetchedAt. A copy under
+// QUOTE_CACHE_SECONDS old is served without a provider call. If both providers fail, a copy
+// up to 15 minutes old is served with stale: true, unless options.allowStale is false.
+// Trades and alerts never act on a stale quote.
 async function getQuote(symbol, options = {}) {
   const normalizedSymbol = String(symbol || '').toUpperCase();
   const allowFallback = options.fallback !== false;
+  const allowStale = options.allowStale !== false;
 
   if (isTestEnv()) {
     return getDemoQuote(normalizedSymbol);
   }
 
   const cacheKey = `quote:${normalizedSymbol}`;
+  const now = new Date();
+  const cached = await readCache(cacheKey, quoteFreshSeconds(), now);
+  if (cached?.fresh) {
+    return { ...cached.value, cache: 'hit', stale: false, fetchedAt: cached.fetchedAt };
+  }
 
   try {
-    const cached = await readCache(cacheKey);
-    if (cached) {
-      return cached;
-    }
-
     let result = null;
     if (getQuoteProvider() === 'finnhub') {
       try {
@@ -233,29 +243,35 @@ async function getQuote(symbol, options = {}) {
       result = await fetchAlphaVantageQuote(normalizedSymbol);
     }
 
-    await redis.safeSet(cacheKey, JSON.stringify(result), 'EX', 60);
-    return result;
+    await writeCache(cacheKey, result, QUOTE_KEEP_SECONDS, now);
+    return { ...result, cache: 'miss', stale: false, fetchedAt: now };
   } catch (err) {
+    if (allowStale && cached && cached.ageSeconds < QUOTE_STALE_MAX_SECONDS) {
+      console.warn(`Quote for ${normalizedSymbol} unavailable (${err.message}); serving the copy from ${new Date(cached.fetchedAt).toISOString()}`);
+      return { ...cached.value, cache: 'hit', stale: true, fetchedAt: cached.fetchedAt };
+    }
     return demoOrThrow(getDemoQuote(normalizedSymbol), err);
   }
 }
 
-// Search for a symbol by keywords
-async function searchSymbol(keywords) {
-  const trimmedKeywords = String(keywords || '').trim();
+// Search for a symbol by keywords. Returns { results, cache, stale, fetchedAt }. Results
+// are cached per normalised query (trimmed, lower case, single spaces) for
+// SEARCH_CACHE_SECONDS; if the provider fails, a copy up to 7 days old is served stale.
+async function searchSymbolWithMeta(keywords) {
+  const trimmedKeywords = String(keywords || '').trim().replace(/\s+/g, ' ');
 
   if (isTestEnv()) {
-    return getDemoSearchResults(trimmedKeywords);
+    return { results: getDemoSearchResults(trimmedKeywords), cache: 'miss', stale: false, fetchedAt: null };
   }
 
   const cacheKey = `search:${trimmedKeywords.toLowerCase()}`;
+  const now = new Date();
+  const cached = await readCache(cacheKey, searchFreshSeconds(), now);
+  if (cached?.fresh) {
+    return { results: cached.value, cache: 'hit', stale: false, fetchedAt: cached.fetchedAt };
+  }
 
   try {
-    const cached = await readCache(cacheKey);
-    if (cached) {
-      return cached;
-    }
-
     const data = await fetchProvider({ function: 'SYMBOL_SEARCH', keywords: trimmedKeywords });
     if (!Array.isArray(data?.bestMatches)) {
       throw new MarketDataUnavailableError(
@@ -270,63 +286,41 @@ async function searchSymbol(keywords) {
       region: m['4. region'],
     }));
 
+    // An empty list is a legitimate answer ("no such symbol"), not an outage; it is not
+    // cached, so a symbol listed later is found.
     if (results.length) {
-      await redis.safeSet(cacheKey, JSON.stringify(results), 'EX', 300);
+      await writeCache(cacheKey, results, SEARCH_KEEP_SECONDS, now);
     }
-    // An empty list is a legitimate answer ("no such symbol"), not an outage.
-    return results;
+    return { results, cache: 'miss', stale: false, fetchedAt: now };
   } catch (err) {
-    return demoOrThrow(getDemoSearchResults(trimmedKeywords), err);
+    if (cached) {
+      console.warn(`Search for "${trimmedKeywords}" unavailable (${err.message}); serving the copy from ${new Date(cached.fetchedAt).toISOString()}`);
+      return { results: cached.value, cache: 'hit', stale: true, fetchedAt: cached.fetchedAt };
+    }
+    return { results: demoOrThrow(getDemoSearchResults(trimmedKeywords), err), cache: 'miss', stale: false, fetchedAt: null };
   }
 }
 
-// Get historical daily data for a symbol
-// Daily history (Alpha Vantage TIME_SERIES_DAILY) changes once a day, so it is cached in
-// MongoDB (models/market.cache.model.js) for HISTORY_CACHE_SECONDS (default 6 hours),
-// shared by every instance. If the provider fails, the last copy (up to 7 days old) is
-// served with stale: true instead of an error.
-const historyFreshSeconds = () => {
-  const parsed = Number.parseInt(process.env.HISTORY_CACHE_SECONDS, 10);
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 6 * 60 * 60;
-};
-const HISTORY_KEEP_SECONDS = 7 * 24 * 60 * 60;
-
-async function readHistoryCache(key) {
-  if (mongoose.connection.readyState !== 1) return null;
-  try {
-    return await MarketCacheModel.findById(key).lean();
-  } catch (error) {
-    console.warn('History cache read failed:', error.message);
-    return null;
-  }
+async function searchSymbol(keywords) {
+  return (await searchSymbolWithMeta(keywords)).results;
 }
 
-async function writeHistoryCache(key, value, now) {
-  if (mongoose.connection.readyState !== 1) return;
-  try {
-    await MarketCacheModel.updateOne(
-      { _id: key },
-      { $set: { value, fetchedAt: now, purgeAt: new Date(now.getTime() + HISTORY_KEEP_SECONDS * 1000) } },
-      { upsert: true }
-    );
-  } catch (error) {
-    console.warn('History cache write failed:', error.message);
-  }
-}
-
-// Returns { history, stale, fetchedAt }.
+// Daily history (Alpha Vantage TIME_SERIES_DAILY) changes once a day: cached for
+// HISTORY_CACHE_SECONDS (default 6 hours); if the provider fails, the last copy (up to 7
+// days old) is served with stale: true instead of an error.
+// Returns { history, cache, stale, fetchedAt }.
 async function getHistoricalDataWithMeta(symbol) {
   const normalizedSymbol = String(symbol || '').toUpperCase();
 
   if (isTestEnv()) {
-    return { history: getDemoHistory(normalizedSymbol), stale: false, fetchedAt: null };
+    return { history: getDemoHistory(normalizedSymbol), cache: 'miss', stale: false, fetchedAt: null };
   }
 
   const cacheKey = `history:${normalizedSymbol}`;
   const now = new Date();
-  const cached = await readHistoryCache(cacheKey);
-  if (cached && now - new Date(cached.fetchedAt) < historyFreshSeconds() * 1000) {
-    return { history: cached.value, stale: false, fetchedAt: cached.fetchedAt };
+  const cached = await readCache(cacheKey, historyFreshSeconds(), now);
+  if (cached?.fresh) {
+    return { history: cached.value, cache: 'hit', stale: false, fetchedAt: cached.fetchedAt };
   }
 
   try {
@@ -346,14 +340,14 @@ async function getHistoricalDataWithMeta(symbol) {
       symbol: normalizedSymbol,
     }));
 
-    await writeHistoryCache(cacheKey, history, now);
-    return { history, stale: false, fetchedAt: now };
+    await writeCache(cacheKey, history, HISTORY_KEEP_SECONDS, now);
+    return { history, cache: 'miss', stale: false, fetchedAt: now };
   } catch (err) {
     if (cached) {
       console.warn(`History for ${normalizedSymbol} unavailable (${err.message}); serving the copy from ${new Date(cached.fetchedAt).toISOString()}`);
-      return { history: cached.value, stale: true, fetchedAt: cached.fetchedAt };
+      return { history: cached.value, cache: 'hit', stale: true, fetchedAt: cached.fetchedAt };
     }
-    return { history: demoOrThrow(getDemoHistory(normalizedSymbol), err), stale: false, fetchedAt: null };
+    return { history: demoOrThrow(getDemoHistory(normalizedSymbol), err), cache: 'miss', stale: false, fetchedAt: null };
   }
 }
 
@@ -365,6 +359,7 @@ module.exports = {
   getQuote,
   getQuoteProvider,
   searchSymbol,
+  searchSymbolWithMeta,
   getHistoricalData,
   getHistoricalDataWithMeta,
   MarketDataUnavailableError,

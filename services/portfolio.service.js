@@ -149,6 +149,10 @@ function validateOrder({ symbol, shares }) {
 // rather than trading on a missing or invalid quote.
 async function resolveExecutionPrice(symbol, getQuote) {
   const quote = await getQuote(symbol);
+  // A stale quote (the provider failed; this is an older cached copy) never fills a trade.
+  if (quote?.stale === true) {
+    throw new marketService.MarketDataUnavailableError(`No current price available for ${symbol}`);
+  }
   const price = quote?.price;
   if (typeof price !== 'number' || !Number.isFinite(price) || price <= 0) {
     throw new marketService.MarketDataUnavailableError(`No valid price available for ${symbol}`);

@@ -15,6 +15,7 @@ jest.mock('../services/market.service', () => {
     MarketDataUnavailableError,
     getQuote: jest.fn().mockRejectedValue(new MarketDataUnavailableError()),
     searchSymbol: jest.fn().mockRejectedValue(new MarketDataUnavailableError()),
+    searchSymbolWithMeta: jest.fn().mockRejectedValue(new MarketDataUnavailableError()),
     getHistoricalData: jest.fn().mockRejectedValue(new MarketDataUnavailableError()),
     // No cached copy at all, so history still answers 503 (a stale copy would be 200).
     getHistoricalDataWithMeta: jest.fn().mockRejectedValue(new MarketDataUnavailableError()),

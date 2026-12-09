@@ -110,6 +110,16 @@ describe('#1 execution price is decided by the server', () => {
     ).rejects.toMatchObject({ code: 'MARKET_DATA_UNAVAILABLE' });
     expect(await cashOf(userId)).toBe(1000);
   });
+
+  it('refuses to trade on a stale cached quote (served while the provider is down)', async () => {
+    const { userId } = await createPortfolio({ cash: 1000 });
+    const staleQuote = { getQuote: jest.fn().mockResolvedValue({ symbol: 'AAPL', price: 100, source: 'live', stale: true }) };
+
+    await expect(
+      portfolioService.buyStock(userId, { symbol: 'AAPL', shares: 1 }, staleQuote)
+    ).rejects.toMatchObject({ code: 'MARKET_DATA_UNAVAILABLE' });
+    expect(await cashOf(userId)).toBe(1000);
+  });
 });
 
 describe('order validation', () => {

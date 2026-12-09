@@ -82,11 +82,18 @@ async function runScheduledAlertCheck(options = {}) {
   const reserve = marketQuota.tradingReserve();
 
   const quoteProvider = marketService.getQuoteProvider();
+  const finnhubMode = quoteProvider === 'finnhub';
+  // Only the counters that apply to the mode: Finnhub's per-minute limit in every_run mode,
+  // the Alpha Vantage budget and reserve in paced mode. Alpha Vantage's daily count is in
+  // both, since user search and history still use it.
+  const quotes = finnhubMode
+    ? { finnhubUsedThisMinute: 0, finnhubPerMinuteLimit: marketQuota.finnhubPerMinuteLimit(), alphaVantageUsedToday: 0 }
+    : { alertUsedToday: 0, alertBudget: budget, alphaVantageUsedToday: 0, providerDailyLimit: providerLimit, tradingReserve: reserve };
   const result = {
     ran: false,
     skippedReason: null,
     quoteProvider,
-    mode: quoteProvider === 'finnhub' ? 'every_run' : 'paced',
+    mode: finnhubMode ? 'every_run' : 'paced',
     market: session,
     symbolsChecked: [],
     skippedSymbols: [],
@@ -95,13 +102,7 @@ async function runScheduledAlertCheck(options = {}) {
     triggeredCount: 0,
     notifiedCount: 0,
     retriedCount: 0,
-    quotes: {
-      alertUsedToday: 0,
-      alertBudget: budget,
-      providerUsedToday: 0,
-      providerDailyLimit: providerLimit,
-      tradingReserve: reserve,
-    },
+    quotes,
     nextFetchAfter: null,
   };
   const skip = (reason) => ({ ...result, skippedReason: reason });
@@ -109,7 +110,12 @@ async function runScheduledAlertCheck(options = {}) {
   if (mongoose.connection.readyState !== 1) return skip('database_unavailable');
 
   if (!(await claimRun(now))) {
-    result.quotes.alertUsedToday = (await readJobState(now)).alertQuotesToday;
+    if (finnhubMode) {
+      quotes.finnhubUsedThisMinute = await marketQuota.finnhubCallsThisMinute(now);
+      quotes.alphaVantageUsedToday = await marketQuota.providerCallsToday(now);
+    } else {
+      quotes.alertUsedToday = (await readJobState(now)).alertQuotesToday;
+    }
     return skip('recent_run');
   }
 
@@ -121,17 +127,21 @@ async function runScheduledAlertCheck(options = {}) {
 
   const { alertQuotesToday, lastFetchAt } = await readJobState(now);
   const providerUsed = await marketQuota.providerCallsToday(now);
-  result.quotes.alertUsedToday = alertQuotesToday;
-  result.quotes.providerUsedToday = providerUsed;
+  quotes.alphaVantageUsedToday = providerUsed;
+  if (finnhubMode) {
+    quotes.finnhubUsedThisMinute = await marketQuota.finnhubCallsThisMinute(now);
+  } else {
+    quotes.alertUsedToday = alertQuotesToday;
+  }
 
   if (!session.open) return skip(session.reason);
 
   const activeSymbols = await PriceAlertModel.distinct('symbol', { status: 'active' });
   if (!activeSymbols.length) return skip('no_active_alerts');
 
-  if (quoteProvider === 'finnhub') {
+  if (finnhubMode) {
     const summary = await processActiveAlerts({
-      getQuote: options.getQuote || ((symbol) => marketService.getQuote(symbol, { fallback: false })),
+      getQuote: options.getQuote || ((symbol) => marketService.getQuote(symbol, { fallback: false, allowStale: false })),
       sendAlertNotification: options.sendAlertNotification,
       maxSymbols: options.maxSymbols ?? maxSymbolsPerRun(50),
       skipRetries: true,
@@ -148,9 +158,9 @@ async function runScheduledAlertCheck(options = {}) {
       triggeredCount: summary.triggeredCount,
       notifiedCount: result.notifiedCount + summary.notifiedCount,
       quotes: {
-        ...result.quotes,
+        ...quotes,
         finnhubUsedThisMinute: await marketQuota.finnhubCallsThisMinute(now),
-        finnhubPerMinuteLimit: marketQuota.finnhubPerMinuteLimit(),
+        alphaVantageUsedToday: await marketQuota.providerCallsToday(now),
       },
     };
   }
@@ -196,10 +206,10 @@ async function runScheduledAlertCheck(options = {}) {
     triggeredCount: summary.triggeredCount,
     notifiedCount: result.notifiedCount + summary.notifiedCount,
     quotes: {
-      ...result.quotes,
+      ...quotes,
       alertUsedToday: alertQuotesToday + used,
       // Real calls are counted as they happen; in tests the quote function is a stub.
-      providerUsedToday: await marketQuota.providerCallsToday(now),
+      alphaVantageUsedToday: await marketQuota.providerCallsToday(now),
     },
   };
 }
