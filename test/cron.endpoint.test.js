@@ -7,14 +7,20 @@ jest.mock('../services/alert.service', () => ({
   startAlertWorker: jest.fn(() => ({ stop() {} })),
   shouldTriggerAlert: jest.fn(),
 }));
+jest.mock('../services/alert.schedule', () => ({
+  runScheduledAlertCheck: jest.fn(),
+}));
 
 const request = require('supertest');
 const app = require('../app');
-const { processActiveAlerts } = require('../services/alert.service');
+const { runScheduledAlertCheck } = require('../services/alert.schedule');
 
 const PATH = '/api/v1/internal/cron/check-alerts';
 const SECRET = 'a-long-random-cron-secret-value';
 const summary = {
+  ran: true,
+  skippedReason: null,
+  symbolsChecked: ['AAPL'],
   checkedCount: 3,
   triggeredCount: 1,
   notifiedCount: 1,
@@ -28,7 +34,7 @@ describe('cron check-alerts endpoint', () => {
 
   beforeEach(() => {
     process.env.CRON_SECRET = SECRET;
-    processActiveAlerts.mockReset().mockResolvedValue(summary);
+    runScheduledAlertCheck.mockReset().mockResolvedValue(summary);
   });
 
   afterAll(() => {
@@ -44,7 +50,7 @@ describe('cron check-alerts endpoint', () => {
 
       expect(res.statusCode).toBe(503);
       expect(res.body.error.code).toBe('CRON_NOT_CONFIGURED');
-      expect(processActiveAlerts).not.toHaveBeenCalled();
+      expect(runScheduledAlertCheck).not.toHaveBeenCalled();
     });
 
     it.each(['undefined', 'null', ''])('is not opened by sending the literal "%s" when no secret is configured', async (value) => {
@@ -53,14 +59,14 @@ describe('cron check-alerts endpoint', () => {
       const res = await request(app).get(PATH).set('Authorization', `Bearer ${value}`);
 
       expect(res.statusCode).toBe(503);
-      expect(processActiveAlerts).not.toHaveBeenCalled();
+      expect(runScheduledAlertCheck).not.toHaveBeenCalled();
     });
 
     it('rejects a request with no credentials', async () => {
       const res = await request(app).get(PATH);
 
       expect(res.statusCode).toBe(401);
-      expect(processActiveAlerts).not.toHaveBeenCalled();
+      expect(runScheduledAlertCheck).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -77,7 +83,7 @@ describe('cron check-alerts endpoint', () => {
       const res = await request(app).get(PATH).set('Authorization', header);
 
       expect(res.statusCode).toBe(401);
-      expect(processActiveAlerts).not.toHaveBeenCalled();
+      expect(runScheduledAlertCheck).not.toHaveBeenCalled();
     });
 
     it('does not accept the secret in the query string or body', async () => {
@@ -86,7 +92,7 @@ describe('cron check-alerts endpoint', () => {
 
       expect(viaQuery.statusCode).toBe(401);
       expect(viaBody.statusCode).toBe(401);
-      expect(processActiveAlerts).not.toHaveBeenCalled();
+      expect(runScheduledAlertCheck).not.toHaveBeenCalled();
     });
 
     it('never echoes the secret back', async () => {
@@ -102,7 +108,7 @@ describe('cron check-alerts endpoint', () => {
 
       expect(res.statusCode).toBe(200);
       expect(res.body).toEqual({ success: true, data: summary });
-      expect(processActiveAlerts).toHaveBeenCalledTimes(1);
+      expect(runScheduledAlertCheck).toHaveBeenCalledTimes(1);
     });
 
     it('also accepts POST (how GitHub Actions calls it)', async () => {
@@ -114,7 +120,7 @@ describe('cron check-alerts endpoint', () => {
 
     it('answers 500 with a generic message, hiding internals, when the run fails', async () => {
       jest.spyOn(console, 'error').mockImplementation(() => {});
-      processActiveAlerts.mockRejectedValue(new Error('mongodb://user:pass@host exploded'));
+      runScheduledAlertCheck.mockRejectedValue(new Error('mongodb://user:pass@host exploded'));
 
       const res = await request(app).get(PATH).set('Authorization', `Bearer ${SECRET}`);
 
@@ -126,7 +132,7 @@ describe('cron check-alerts endpoint', () => {
       const res = await request(app).delete(PATH).set('Authorization', `Bearer ${SECRET}`);
 
       expect(res.statusCode).toBe(404);
-      expect(processActiveAlerts).not.toHaveBeenCalled();
+      expect(runScheduledAlertCheck).not.toHaveBeenCalled();
     });
   });
 });
@@ -164,7 +170,9 @@ describe('vercel.json cron configuration', () => {
 
       expect(isSingleNumber(minute)).toBe(true);
       expect(isSingleNumber(hour)).toBe(true);
-      expect([dayOfMonth, month, dayOfWeek]).toEqual(['*', '*', '*']);
+      expect([dayOfMonth, month]).toEqual(['*', '*']);
+      // Every day, or only some weekdays: still at most one run a day.
+      expect(dayOfWeek).toMatch(/^(\*|[0-7](-[0-7])?(,[0-7](-[0-7])?)*)$/);
     }
   );
 });

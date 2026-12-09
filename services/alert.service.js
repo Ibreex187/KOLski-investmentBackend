@@ -141,7 +141,7 @@ async function deliver(alert, quote, sendAlertNotification) {
 // died mid-delivery. Only alerts whose delivery lease has lapsed are retried, so an alert
 // another run is delivering right now is left alone; the compare-and-set on the attempt
 // counter then lets exactly one overlapping run take each retry.
-async function retryUndelivered({ sendAlertNotification }) {
+async function retryUndelivered({ sendAlertNotification = defaultSendAlertNotification } = {}) {
   const now = new Date();
   const pending = await PriceAlertModel.find({
     status: 'triggered',
@@ -194,6 +194,7 @@ async function processActiveAlerts(options = {}) {
     triggeredCount: 0,
     notifiedCount: 0,
     retriedCount: 0,
+    symbolsChecked: [],
     failedSymbols: [],
     skippedSymbols: [],
   };
@@ -204,9 +205,12 @@ async function processActiveAlerts(options = {}) {
 
   // Retry earlier failed deliveries first, so a notification that fails in this run waits
   // for the next run (a scheduler interval later) instead of being hammered immediately.
-  const retry = await retryUndelivered({ sendAlertNotification });
-  summary.retriedCount = retry.retried;
-  summary.notifiedCount += retry.delivered;
+  // The scheduled check runs retries itself (also outside market hours) and skips them here.
+  if (!options.skipRetries) {
+    const retry = await retryUndelivered({ sendAlertNotification });
+    summary.retriedCount = retry.retried;
+    summary.notifiedCount += retry.delivered;
+  }
 
   // Never-checked first (null sorts first), then least recently checked.
   const active = await PriceAlertModel.find({ status: 'active' })
@@ -218,6 +222,7 @@ async function processActiveAlerts(options = {}) {
     if (!symbols.includes(alert.symbol)) symbols.push(alert.symbol);
   }
   const chosen = new Set(symbols.slice(0, symbolLimit));
+  summary.symbolsChecked = [...chosen];
   summary.skippedSymbols = symbols.slice(symbolLimit);
 
   const { quotes, failures } = await fetchQuotes([...chosen], getQuote);
@@ -314,5 +319,7 @@ function startAlertWorker(options = {}) {
 module.exports = {
   shouldTriggerAlert,
   processActiveAlerts,
+  retryUndelivered,
+  maxSymbolsPerRun,
   startAlertWorker,
 };
