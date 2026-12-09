@@ -1,5 +1,6 @@
 const axios = require('axios');
 const redis = require('../utils/redis');
+const { recordProviderCall } = require('../utils/market.quota');
 
 const BASE_URL = 'https://www.alphavantage.co/query';
 const REQUEST_TIMEOUT_MS = 8000;
@@ -74,6 +75,8 @@ async function fetchProvider(params) {
     throw new MarketDataUnavailableError('Market data provider is not configured');
   }
 
+  // Every real request counts against the provider's daily quota, even one that fails.
+  await recordProviderCall();
   const { data } = await axios.get(BASE_URL, {
     params: { ...params, apikey: apiKey },
     timeout: REQUEST_TIMEOUT_MS,

@@ -13,7 +13,8 @@ name: Check price alerts
 # the endpoint itself. GitHub can delay or drop scheduled runs, hence "backup".
 #
 # The market-data provider's free plan allows about 25 calls a day, shared with every user
-# quote and trade, so the endpoint also caps its own calls per day (ALERT_DAILY_QUOTE_BUDGET).
+# quote and trade. The endpoint keeps 15 of them for trading, caps its own use, and spreads
+# its quotes over the session; most calls return "pacing" without a quote (see README).
 #
 # Required repository secrets (Settings -> Secrets and variables -> Actions):
 #   API_BASE_URL  e.g. https://ko-lski-investment-backend.vercel.app   (no trailing slash)

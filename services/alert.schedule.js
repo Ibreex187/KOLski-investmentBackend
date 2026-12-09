@@ -1,34 +1,39 @@
 const mongoose = require('mongoose');
 const JobStateModel = require('../models/job.state.model');
+const PriceAlertModel = require('../models/price.alert.model');
 const { getUsMarketSession } = require('../utils/market.hours');
+const marketQuota = require('../utils/market.quota');
 const { processActiveAlerts, retryUndelivered, maxSymbolsPerRun } = require('./alert.service');
 
 // One scheduled alert check, as called by the cron endpoint.
 //
 // Several schedulers call it (cron-job.org every 15 minutes as the primary, GitHub
-// Actions every 30 minutes and a daily Vercel Cron as backups), so a run:
-//  1. claims the job atomically; a run within ALERT_MIN_RUN_GAP_MINUTES of the last one
-//     stops here ("recent_run"), so the backups cost nothing when the primary is working;
-//  2. retries undelivered notifications (database only, no market data);
-//  3. stops outside US market hours ("weekend", "before_open", "after_close") without
-//     any market-data call;
-//  4. checks as many symbols as the per-run limit and the daily quote budget allow,
-//     least recently checked first, and records the quotes it used.
+// Actions every 30 minutes and a daily Vercel Cron as backups). A run stops at the first
+// gate that applies, and only the last step requests quotes:
+//  1. recent_run       another run started within ALERT_MIN_RUN_GAP_MINUTES (atomic claim)
+//  2. (always)         retry undelivered notifications; database only
+//  3. weekend / before_open / after_close   outside US market hours
+//  4. no_active_alerts nothing to check
+//  5. daily_quote_budget_used   the alert check used its ALERT_DAILY_QUOTE_BUDGET today
+//  6. trading_reserve  fetching would eat into the calls reserved for trading
+//                      (see utils/market.quota.js)
+//  7. pacing           the remaining quotes are spread evenly over the rest of the
+//                      session, so most 15-minute calls wait for their turn
+//  8. fetch            up to ALERT_MAX_SYMBOLS_PER_RUN symbols, least recently checked first
 //
-// The market-data provider's free plan allows about 25 calls a day, shared with every
-// user quote and trade. ALERT_DAILY_QUOTE_BUDGET (default 12) is the alert check's share,
-// so trading keeps working. On a paid plan, raise it and ALERT_MAX_SYMBOLS_PER_RUN so
-// every symbol is checked on every run.
+// With the free plan's defaults (25 calls a day, 15 reserved for trading, alert budget 10,
+// 2 symbols a run) about 5 runs a day fetch quotes: fewer runs, but spread from the open
+// to the close. On a paid plan, raise the limits so every symbol is checked every run.
 
 const JOB_ID = 'check-alerts';
 
-const positiveInt = (value, fallback) => {
+const nonNegativeInt = (value, fallback) => {
   const parsed = Number.parseInt(value, 10);
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
 };
 
-const minRunGapMs = () => positiveInt(process.env.ALERT_MIN_RUN_GAP_MINUTES, 10) * 60 * 1000;
-const dailyQuoteBudget = () => positiveInt(process.env.ALERT_DAILY_QUOTE_BUDGET, 12);
+const minRunGapMs = () => nonNegativeInt(process.env.ALERT_MIN_RUN_GAP_MINUTES, 10) * 60 * 1000;
+const alertQuoteBudget = () => nonNegativeInt(process.env.ALERT_DAILY_QUOTE_BUDGET, 10);
 const utcDay = (date) => date.toISOString().slice(0, 10);
 
 // True if this run may go ahead: no other run started within the minimum gap. Atomic, so
@@ -52,15 +57,20 @@ async function claimRun(now) {
   }
 }
 
-async function readQuotesUsedToday(now) {
+async function readJobState(now) {
   const state = await JobStateModel.findById(JOB_ID).lean();
-  return state?.quotaDay === utcDay(now) ? state.quotesUsed : 0;
+  return {
+    alertQuotesToday: state?.quotaDay === utcDay(now) ? state.quotesUsed : 0,
+    lastFetchAt: state?.lastFetchAt || null,
+  };
 }
 
 async function runScheduledAlertCheck(options = {}) {
   const now = options.now || new Date();
   const session = getUsMarketSession(now);
-  const budget = dailyQuoteBudget();
+  const budget = alertQuoteBudget();
+  const providerLimit = marketQuota.dailyLimit();
+  const reserve = marketQuota.tradingReserve();
 
   const result = {
     ran: false,
@@ -73,19 +83,22 @@ async function runScheduledAlertCheck(options = {}) {
     triggeredCount: 0,
     notifiedCount: 0,
     retriedCount: 0,
-    quotesUsedToday: 0,
-    dailyQuoteBudget: budget,
+    quotes: {
+      alertUsedToday: 0,
+      alertBudget: budget,
+      providerUsedToday: 0,
+      providerDailyLimit: providerLimit,
+      tradingReserve: reserve,
+    },
+    nextFetchAfter: null,
   };
+  const skip = (reason) => ({ ...result, skippedReason: reason });
 
-  if (mongoose.connection.readyState !== 1) {
-    result.skippedReason = 'database_unavailable';
-    return result;
-  }
+  if (mongoose.connection.readyState !== 1) return skip('database_unavailable');
 
   if (!(await claimRun(now))) {
-    result.skippedReason = 'recent_run';
-    result.quotesUsedToday = await readQuotesUsedToday(now);
-    return result;
+    result.quotes.alertUsedToday = (await readJobState(now)).alertQuotesToday;
+    return skip('recent_run');
   }
 
   const retry = await retryUndelivered(
@@ -94,35 +107,46 @@ async function runScheduledAlertCheck(options = {}) {
   result.retriedCount = retry.retried;
   result.notifiedCount = retry.delivered;
 
-  const usedBefore = await readQuotesUsedToday(now);
-  result.quotesUsedToday = usedBefore;
+  const { alertQuotesToday, lastFetchAt } = await readJobState(now);
+  const providerUsed = await marketQuota.providerCallsToday(now);
+  result.quotes.alertUsedToday = alertQuotesToday;
+  result.quotes.providerUsedToday = providerUsed;
 
-  if (!session.open) {
-    result.skippedReason = session.reason;
-    return result;
-  }
+  if (!session.open) return skip(session.reason);
 
-  const allowed = Math.min(options.maxSymbols ?? maxSymbolsPerRun(), Math.max(0, budget - usedBefore));
-  if (allowed === 0) {
-    result.skippedReason = 'daily_quote_budget_used';
-    return result;
+  const activeSymbols = await PriceAlertModel.distinct('symbol', { status: 'active' });
+  if (!activeSymbols.length) return skip('no_active_alerts');
+
+  const budgetLeft = budget - alertQuotesToday;
+  const reserveLeft = providerLimit - reserve - providerUsed;
+  if (budgetLeft <= 0) return skip('daily_quote_budget_used');
+  if (reserveLeft <= 0) return skip('trading_reserve');
+
+  // Spread what is left over the rest of the session: with R quotes left and P symbols a
+  // run, about R / P more fetching runs fit in the minutes left, so wait that long between
+  // fetches. The first run of the day fetches at once.
+  const quotesLeft = Math.min(budgetLeft, reserveLeft);
+  const perRun = Math.max(1, Math.min(options.maxSymbols ?? maxSymbolsPerRun(), activeSymbols.length));
+  const fetchingRunsLeft = Math.ceil(quotesLeft / perRun);
+  const spacingMs = (session.minutesLeft / fetchingRunsLeft) * 60 * 1000;
+  if (lastFetchAt && now.getTime() - new Date(lastFetchAt).getTime() < spacingMs) {
+    result.nextFetchAfter = new Date(new Date(lastFetchAt).getTime() + spacingMs).toISOString();
+    return skip('pacing');
   }
 
   const summary = await processActiveAlerts({
     getQuote: options.getQuote,
     sendAlertNotification: options.sendAlertNotification,
-    maxSymbols: allowed,
+    maxSymbols: Math.min(perRun, quotesLeft),
     skipRetries: true,
   });
 
   // One provider call per symbol attempted (a failed quote still costs a call).
   const used = summary.symbolsChecked.length;
-  if (used > 0) {
-    await JobStateModel.updateOne(
-      { _id: JOB_ID },
-      { $set: { quotaDay: utcDay(now), quotesUsed: usedBefore + used } }
-    );
-  }
+  await JobStateModel.updateOne(
+    { _id: JOB_ID },
+    { $set: { lastFetchAt: now, quotaDay: utcDay(now), quotesUsed: alertQuotesToday + used } }
+  );
 
   return {
     ...result,
@@ -133,7 +157,12 @@ async function runScheduledAlertCheck(options = {}) {
     checkedCount: summary.checkedCount,
     triggeredCount: summary.triggeredCount,
     notifiedCount: result.notifiedCount + summary.notifiedCount,
-    quotesUsedToday: usedBefore + used,
+    quotes: {
+      ...result.quotes,
+      alertUsedToday: alertQuotesToday + used,
+      // Real calls are counted as they happen; in tests the quote function is a stub.
+      providerUsedToday: await marketQuota.providerCallsToday(now),
+    },
   };
 }
 

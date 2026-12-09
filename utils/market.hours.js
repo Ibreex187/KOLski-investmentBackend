@@ -28,8 +28,9 @@ function newYorkClock(now) {
   };
 }
 
-// Returns { open, reason, newYorkTime }; reason is null when open, otherwise
-// 'weekend', 'before_open' or 'after_close'.
+// Returns { open, reason, newYorkTime, minutesLeft }; reason is null when open, otherwise
+// 'weekend', 'before_open' or 'after_close'. minutesLeft is the time left in the check
+// window (0 when closed).
 function getUsMarketSession(now = new Date()) {
   const clock = newYorkClock(now);
   let reason = null;
@@ -38,7 +39,13 @@ function getUsMarketSession(now = new Date()) {
   else if (clock.minuteOfDay < OPEN_MINUTE) reason = 'before_open';
   else if (clock.minuteOfDay >= CHECK_UNTIL_MINUTE) reason = 'after_close';
 
-  return { open: reason === null, reason, newYorkTime: clock.label };
+  const open = reason === null;
+  return {
+    open,
+    reason,
+    newYorkTime: clock.label,
+    minutesLeft: open ? CHECK_UNTIL_MINUTE - clock.minuteOfDay : 0,
+  };
 }
 
 module.exports = { getUsMarketSession };

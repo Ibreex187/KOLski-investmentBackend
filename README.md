@@ -101,8 +101,13 @@ Behaviour worth knowing:
 - Overlapping runs are safe: each alert is claimed with a conditional update, so it notifies once however many runs race.
 - A run that starts within `ALERT_MIN_RUN_GAP_MINUTES` (default 10) of the previous one returns `skippedReason: "recent_run"`, so the backup schedulers cost nothing while the primary works.
 - Outside US market hours (09:30-16:45 New York time, Monday to Friday; the extra 45 minutes catch the closing price) a run makes no market-data call and returns `skippedReason` `weekend`, `before_open` or `after_close`. Undelivered notifications are still retried. Exchange holidays are not modelled; on a holiday the quote is the previous close, so nothing fires wrongly.
-- The free market API (Alpha Vantage) allows about 25 calls a day, shared with every user quote and trade. A run checks at most `ALERT_MAX_SYMBOLS_PER_RUN` (default 2) symbols, one quote per symbol, least recently checked first, and the check stops for the day after `ALERT_DAILY_QUOTE_BUDGET` (default 12) quotes (`skippedReason: "daily_quote_budget_used"`), leaving the rest of the quota for trading. With a paid data plan, raise both so every symbol is checked on every run.
-- The response is a JSON summary: `ran`, `skippedReason`, `market`, `symbolsChecked`, `skippedSymbols`, `failedSymbols`, alert counts, `quotesUsedToday` and `dailyQuoteBudget`. It never includes alert owners or other user data.
+- The free market API (Alpha Vantage) allows about 25 calls a day, shared with every user quote and trade. Every real provider call (cache misses only) is counted per UTC day in the database. The split, all configurable:
+  - `MARKET_DATA_DAILY_LIMIT` (default 25): what the provider allows a day.
+  - `MARKET_DATA_TRADING_RESERVE` (default 15): calls the alert check never uses. It may only call while today's total, users included, is below 25 - 15 = 10 (`skippedReason: "trading_reserve"`).
+  - `ALERT_DAILY_QUOTE_BUDGET` (default 10): the alert check's own cap (`"daily_quote_budget_used"`).
+- Pacing: what is left of the budget is spread evenly over the rest of the session, so most 15-minute calls return `skippedReason: "pacing"` (with `nextFetchAfter`) without requesting a quote. With the defaults and one active symbol about 10 runs a day fetch (every 45 minutes); with three or more symbols, about 5 runs fetch 2 symbols each (every 90 minutes). Symbols rotate least recently checked first (`ALERT_MAX_SYMBOLS_PER_RUN`, default 2).
+- With a paid data plan, raise `MARKET_DATA_DAILY_LIMIT`, `ALERT_DAILY_QUOTE_BUDGET` and `ALERT_MAX_SYMBOLS_PER_RUN` so every symbol is checked on every run.
+- The response is a JSON summary: `ran`, `skippedReason`, `market`, `symbolsChecked`, `skippedSymbols`, `failedSymbols`, alert counts, `quotes` (alert and provider usage, budget, reserve) and `nextFetchAfter`. It never includes alert owners or other user data.
 - Demo prices never trigger an alert.
 - The in-app notification is the record of delivery; the email is best-effort. If creating the notification fails it is retried, up to `ALERT_MAX_NOTIFY_ATTEMPTS` (default 3) times within 24 hours.
 
