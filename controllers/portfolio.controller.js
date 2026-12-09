@@ -61,16 +61,13 @@ async function buildPortfolioAnalyticsData(userId) {
   let unrealizedPnl = 0;
   const holdingAnalytics = [];
 
-  for (const h of holdings) {
-    invested += h.shares * h.average_price;
-    let livePrice = h.average_price;
+  // All holding quotes at once; a holding whose quote fails is valued at its average price.
+  const quotes = await Promise.allSettled(holdings.map((h) => marketService.getQuote(h.symbol)));
 
-    try {
-      const quote = await marketService.getQuote(h.symbol);
-      livePrice = quote.price || h.average_price;
-    } catch (e) {
-      // fallback to average_price if quote fails
-    }
+  holdings.forEach((h, index) => {
+    invested += h.shares * h.average_price;
+    const quote = quotes[index].status === 'fulfilled' ? quotes[index].value : null;
+    const livePrice = quote?.price || h.average_price;
 
     const marketValue = h.shares * livePrice;
     const holdingUnrealized = marketValue - (h.shares * h.average_price);
@@ -87,7 +84,7 @@ async function buildPortfolioAnalyticsData(userId) {
       unrealized_pnl: holdingUnrealized,
       unrealized_pnl_percent: h.average_price > 0 ? (holdingUnrealized / (h.shares * h.average_price)) * 100 : 0,
     });
-  }
+  });
 
   const profitLoss = totalValue - invested;
   const profitLossPercent = invested > 0 ? ((profitLoss / invested) * 100) : 0;
