@@ -154,6 +154,22 @@ describe('resetDemoAccount', () => {
     expect(last.total_value).toBeCloseTo(liveValue, 0);
   });
 
+  it('seeds a history with no jumps in the time-weighted chart (cash flows match the records)', async () => {
+    const { userId, portfolioId } = await demoService.resetDemoAccount();
+    const { loadCashFlows } = require('../services/cash.flows');
+    const { dailyPoints, timeWeightedIndex } = require('../services/performance.service');
+    const snapshots = await PortfolioSnapshotModel.find({ user_id: userId }).sort({ captured_at: 1 }).lean();
+    const portfolio = await PortfolioModel.findById(portfolioId);
+    const holdings = await HoldingModel.find({ portfolio_id: portfolioId });
+    const { price } = await require('../services/market.service').getQuote('AAPL');
+    const current = { date: new Date(), total_value: portfolio.cash_balance + holdings.reduce((sum, h) => sum + h.shares * price, 0) };
+
+    const indexed = timeWeightedIndex(dailyPoints(snapshots, current), await loadCashFlows(userId));
+    const moves = indexed.slice(1).map((point, i) => Math.abs(point.index / indexed[i].index - 1));
+    expect(indexed.length).toBeGreaterThan(10);
+    expect(Math.max(...moves)).toBeLessThan(0.05);
+  });
+
   it('seeds notifications, watchlist items, and both an active and a triggered alert', async () => {
     const { userId, portfolioId } = await demoService.resetDemoAccount();
 
