@@ -7,6 +7,7 @@ const NotificationModel = require('../models/notification.model');
 const WatchlistModel = require('../models/watchlist.model');
 const PriceAlertModel = require('../models/price.alert.model');
 const PortfolioSnapshotModel = require('../models/portfolio.snapshot.model');
+const { loadDemoCloses, closeOnOrBefore, tradingDayOnOrAfter, dayKey, addDays, daysBetween } = require('./demo.prices');
 
 // The public "Try Demo" account: one shared login, no password, reset nightly.
 //
@@ -60,14 +61,14 @@ const SCRIPT = [
 
 // Replays SCRIPT up to (and including) `asOfDaysAgo`, using the same weighted-average
 // logic as portfolio.service.buyStock/sellStock, and returns the resulting state.
-function simulate(asOfDaysAgo = 0) {
+function simulate(asOfDaysAgo = 0, script = SCRIPT) {
   const holdings = new Map(); // symbol -> { shares, average_price, name, sector }
   let cash = 0;
   let totalDeposited = 0;
   let totalWithdrawn = 0;
   let realizedPnl = 0;
 
-  for (const step of SCRIPT) {
+  for (const step of script) {
     if (step.d < asOfDaysAgo) continue; // not reached yet as of this point in time
 
     if (step.type === 'deposit') {
@@ -105,6 +106,24 @@ function simulate(asOfDaysAgo = 0) {
 
   const invested = toMoney([...holdings.values()].reduce((sum, h) => sum + h.shares * h.average_price, 0));
   return { holdings, cash, totalDeposited, totalWithdrawn, realizedPnl, invested };
+}
+
+// SCRIPT with each trade moved to a real trading day (the first on or after its scripted
+// day) and filled at that day's real close, for every symbol with usable history. Other
+// steps, and symbols without history, keep their scripted day and price.
+function priceScript(series, now = new Date()) {
+  const todayKey = dayKey(now);
+  const script = SCRIPT.map((step) => {
+    const rows = step.symbol ? series[step.symbol] : null;
+    if (!rows || (step.type !== 'buy' && step.type !== 'sell')) return { ...step };
+    const scriptedKey = addDays(todayKey, -step.d);
+    const day = tradingDayOnOrAfter(rows, scriptedKey, todayKey);
+    if (day) return { ...step, d: step.d - daysBetween(scriptedKey, day.date), price: day.close, priceSource: 'daily-close' };
+    const before = closeOnOrBefore(rows, scriptedKey);
+    return before ? { ...step, price: before.close, priceSource: 'daily-close' } : { ...step };
+  });
+  // Oldest first, as simulate() expects (moving a trade forward never passes another step).
+  return script.sort((a, b) => b.d - a.d);
 }
 
 function isDuplicateKeyError(error) {
@@ -194,9 +213,9 @@ async function seedHoldings(portfolio, holdings) {
   return docs;
 }
 
-async function seedTransactions(user, portfolio) {
-  for (const step of [...SCRIPT].reverse()) {
-    const before = simulate(step.d + 0.5); // state just before this step took effect
+async function seedTransactions(user, portfolio, script = SCRIPT) {
+  for (const step of [...script].reverse()) {
+    const before = simulate(step.d + 0.5, script); // state just before this step took effect
     const symbol = step.symbol || 'CASH';
     const payload = {
       userId: user._id,
@@ -234,7 +253,7 @@ async function seedTransactions(user, portfolio) {
       payload.shares = step.shares;
       payload.price = step.price;
       payload.total = toMoney(step.shares * step.price);
-      payload.metadata = { name: step.name, sector: step.sector, price_source: 'demo-seed' };
+      payload.metadata = { name: step.name, sector: step.sector, price_source: step.priceSource || 'demo-seed' };
     } else if (step.type === 'sell') {
       const beforeHolding = before.holdings.get(symbol);
       const proceeds = toMoney(step.shares * step.price);
@@ -242,7 +261,7 @@ async function seedTransactions(user, portfolio) {
       payload.shares = step.shares;
       payload.price = step.price;
       payload.total = proceeds;
-      payload.metadata = { realized_pnl: toMoney(proceeds - costBasis), price_source: 'demo-seed' };
+      payload.metadata = { realized_pnl: toMoney(proceeds - costBasis), price_source: step.priceSource || 'demo-seed' };
     }
 
     await TransactionModel.create([payload]);
@@ -260,20 +279,22 @@ async function fetchLivePrices(getQuote) {
   }));
 }
 
-// One daily snapshot per day of the script's window. Each stock is priced on a path from
-// its first scripted buy price (on that day) to today's live price, with a small seeded
-// wiggle that fades out towards today, so the history ends at the value the dashboard
-// shows now instead of jumping from the scripted prices to live ones.
-async function seedSnapshots(user, portfolio, getQuote = require('./market.service').getQuote) {
+// One daily snapshot per day of the script's window. A stock with real history is valued at
+// each day's close (the last trading day's close on weekends and holidays); after its last
+// close the value moves towards today's live price, and today's snapshot uses the live
+// price, so the history ends at the value the dashboard shows now.
+// A stock without history keeps the scripted path: from its first scripted buy price to the
+// live price, with a small seeded wiggle that fades out towards today.
+async function seedSnapshots(user, portfolio, { script = SCRIPT, series = {}, livePrices = {}, now = new Date() } = {}) {
   const rand = seededRandom(20260101);
-  const livePrices = await fetchLivePrices(getQuote);
+  const todayKey = dayKey(now);
   const firstBuy = {};
-  for (const step of SCRIPT) {
+  for (const step of script) {
     if (step.type === 'buy' && !firstBuy[step.symbol]) firstBuy[step.symbol] = { d: step.d, price: step.price };
   }
   const wiggle = Object.fromEntries(Object.keys(firstBuy).map((symbol) => [symbol, 0]));
 
-  const priceOn = (symbol, d, averagePrice) => {
+  const scriptedPath = (symbol, d, averagePrice) => {
     const live = livePrices[symbol];
     const start = firstBuy[symbol];
     if (!live || !start) return averagePrice;
@@ -282,9 +303,21 @@ async function seedSnapshots(user, portfolio, getQuote = require('./market.servi
     return trend * (1 + wiggle[symbol] * (1 - progress));
   };
 
+  const priceOn = (symbol, d, averagePrice) => {
+    const rows = series[symbol];
+    if (!rows) return scriptedPath(symbol, d, averagePrice);
+    const live = livePrices[symbol];
+    const last = rows[rows.length - 1];
+    if (d === 0) return live || last.close;
+    const key = addDays(todayKey, -d);
+    if (key <= last.date) return closeOnOrBefore(rows, key).close;
+    if (!live) return last.close;
+    return last.close * (live / last.close) ** (daysBetween(last.date, key) / daysBetween(last.date, todayKey));
+  };
+
   const docs = [];
   for (let d = 45; d >= 0; d -= 1) {
-    const state = simulate(d);
+    const state = simulate(d, script);
     for (const symbol of Object.keys(wiggle)) {
       wiggle[symbol] = Math.max(-0.06, Math.min(0.06, wiggle[symbol] + (rand() - 0.5) * 0.02));
     }
@@ -300,6 +333,8 @@ async function seedSnapshots(user, portfolio, getQuote = require('./market.servi
       total_value: totalValue,
       cash_balance: state.cash,
       invested: state.invested,
+      // Stamped now (after the transactions were written), so a day's snapshot never
+      // precedes that day's deposit and the cash flow lands on the right day.
       captured_at: daysAgo(d),
     });
   }
@@ -307,12 +342,16 @@ async function seedSnapshots(user, portfolio, getQuote = require('./market.servi
   await PortfolioSnapshotModel.insertMany(docs);
 }
 
-async function seedNotifications(user) {
+const purchaseMessage = (step) => `You purchased ${step.shares} shares of ${step.symbol} at ${step.price.toFixed(2)}.`;
+
+async function seedNotifications(user, script = SCRIPT) {
+  const lastAapl = [...script].reverse().find((step) => step.type === 'buy' && step.symbol === 'AAPL');
+  const jnj = script.find((step) => step.type === 'buy' && step.symbol === 'JNJ');
   const items = [
     { d: 0.5, read: false, type: 'alert', title: 'Price Alert Triggered: MSFT', message: 'MSFT is now above your target of 380.', data: { symbol: 'MSFT' } },
-    { d: 3, read: false, type: 'trade', title: 'Stock Purchase Confirmation', message: 'You purchased 3 shares of AAPL at 175.90.', data: { symbol: 'AAPL', action: 'buy' } },
+    { d: lastAapl.d, read: false, type: 'trade', title: 'Stock Purchase Confirmation', message: purchaseMessage(lastAapl), data: { symbol: 'AAPL', action: 'buy' } },
     { d: 7, read: true, type: 'withdrawal', title: 'Withdrawal Approved', message: 'Your withdrawal of $500.00 was approved.', data: {} },
-    { d: 14, read: true, type: 'trade', title: 'Stock Purchase Confirmation', message: 'You purchased 15 shares of JNJ at 152.10.', data: { symbol: 'JNJ', action: 'buy' } },
+    { d: jnj.d, read: true, type: 'trade', title: 'Stock Purchase Confirmation', message: purchaseMessage(jnj), data: { symbol: 'JNJ', action: 'buy' } },
     { d: 18, read: true, type: 'deposit', title: 'Deposit Approved', message: 'Your deposit of $5,000.00 was approved.', data: {} },
   ];
 
@@ -382,12 +421,46 @@ async function wipeDemoData(user, portfolio) {
   ]);
 }
 
+const SCRIPT_SYMBOLS = [...new Set(SCRIPT.filter((step) => step.symbol).map((step) => step.symbol))];
+
+// Live prices and real daily closes for the seed. Never throws: a symbol whose history is
+// missing keeps its scripted prices; if real prices would overdraw the scripted cash, the
+// whole seed keeps the scripted prices.
+async function loadSeedPrices({ getQuote, getHistory, isHistoryFresh, log, now = new Date() }) {
+  const [livePrices, closes] = await Promise.all([
+    fetchLivePrices(getQuote),
+    loadDemoCloses({
+      symbols: SCRIPT_SYMBOLS,
+      windowStart: new Date(now.getTime() - 45 * DAY_MS),
+      now,
+      getHistory,
+      isFresh: isHistoryFresh,
+      ...(log ? { log } : {}),
+    }),
+  ]);
+  let series = closes.series;
+  let script = priceScript(series, now);
+  if (simulate(0, script).cash < 0) {
+    (log || console.warn)('Demo seed: real prices would overdraw the demo cash; using scripted prices.');
+    series = Object.fromEntries(SCRIPT_SYMBOLS.map((symbol) => [symbol, null]));
+    script = priceScript(series, now);
+  }
+  return { livePrices, series, script, now };
+}
+
+const defaultSeedDeps = () => {
+  const market = require('./market.service');
+  return { getQuote: market.getQuote, getHistory: market.getHistoricalDataWithMeta, isHistoryFresh: market.hasFreshHistory };
+};
+
 // Writes every part of the demo account's data (portfolio balances, holdings,
 // transactions, snapshots, notifications, watchlist, alerts) from the fixed script.
 // Assumes the target portfolio is currently empty of demo data (the caller either just
-// created it, or just wiped it).
-async function applyDemoSeed(user, portfolio) {
-  const final = simulate(0);
+// created it, or just wiped it). `deps` replaces the market-data functions in tests.
+async function applyDemoSeed(user, portfolio, deps = {}) {
+  const prices = await loadSeedPrices({ ...defaultSeedDeps(), ...deps });
+  const { script } = prices;
+  const final = simulate(0, script);
   portfolio.cash_balance = final.cash;
   portfolio.total_deposited = final.totalDeposited;
   portfolio.total_withdrawn = final.totalWithdrawn;
@@ -397,9 +470,9 @@ async function applyDemoSeed(user, portfolio) {
   await portfolio.save({ validateBeforeSave: false });
 
   await seedHoldings(portfolio, final.holdings);
-  await seedTransactions(user, portfolio);
-  await seedSnapshots(user, portfolio);
-  await seedNotifications(user);
+  await seedTransactions(user, portfolio, script);
+  await seedSnapshots(user, portfolio, prices);
+  await seedNotifications(user, script);
   await seedWatchlist(portfolio);
   await seedAlerts(user);
 }
@@ -408,12 +481,12 @@ async function applyDemoSeed(user, portfolio) {
 // safe to call repeatedly (the nightly cron does exactly that). This is a single
 // scheduled call in normal operation; see ensureDemoAccount() for how the public login
 // endpoint avoids ever running two of these concurrently against the same account.
-async function resetDemoAccount() {
+async function resetDemoAccount(deps = {}) {
   const user = await findOrCreateDemoUser();
   const { portfolio } = await findOrCreateDemoPortfolio(user);
 
   await wipeDemoData(user, portfolio);
-  await applyDemoSeed(user, portfolio);
+  await applyDemoSeed(user, portfolio, deps);
 
   return { userId: user._id, portfolioId: portfolio._id };
 }
@@ -448,4 +521,6 @@ module.exports = {
   ensureDemoAccount,
   // exported for tests
   simulate,
+  priceScript,
+  SCRIPT,
 };

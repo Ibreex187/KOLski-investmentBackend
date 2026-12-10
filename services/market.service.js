@@ -363,11 +363,20 @@ async function getHistoricalDataWithMeta(symbol) {
   }
 }
 
+// True when fresh daily history for the symbol is cached, so getHistoricalDataWithMeta
+// would answer without calling the provider. Lets callers count calls before making them.
+async function hasFreshHistory(symbol) {
+  if (isTestEnv()) return true;
+  const cached = await readCache(`history:${String(symbol || '').toUpperCase()}`, historyFreshSeconds());
+  return Boolean(cached?.fresh);
+}
+
 async function getHistoricalData(symbol) {
   return (await getHistoricalDataWithMeta(symbol)).history;
 }
 
 module.exports = {
+  hasFreshHistory,
   getQuote,
   getQuoteProvider,
   searchSymbol,

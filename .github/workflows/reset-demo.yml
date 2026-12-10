@@ -10,6 +10,9 @@ name: Reset demo account
 #
 # Note: GitHub pauses scheduled workflows after 60 days without repository activity; re-enable
 # them from the Actions tab if that happens.
+#
+# vercel.json runs the same reset at 06:15 as a fallback: 15 minutes later, so it finds
+# the price history this run cached (6 h) and makes no market-data calls.
 
 on:
   schedule:
