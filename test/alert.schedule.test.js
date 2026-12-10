@@ -219,8 +219,11 @@ describe('runScheduledAlertCheck', () => {
   });
 
   it('spreads the free-plan budget over the whole session (cron-job.org every 15 minutes)', async () => {
+    // Calls are counted at the simulated time: counting them at the real time would put
+    // them on today's quota, whichever day is being simulated.
+    let simulatedNow = null;
     const getQuote = jest.fn(async (symbol) => {
-      await marketQuota.recordProviderCall(); // what the real quote path does
+      await marketQuota.recordProviderCall(simulatedNow); // what the real quote path does
       return { symbol, price: 1, source: 'live' };
     });
 
@@ -232,6 +235,7 @@ describe('runScheduledAlertCheck', () => {
       // 09:30 to 16:30 New York time (14:30-21:30 UTC in winter), every 15 minutes.
       for (let minute = 0; minute <= 7 * 60; minute += 15) {
         const now = minutesAfter(new Date(`${date}T14:30:00Z`), minute);
+        simulatedNow = now;
         calls += 1;
         const result = await runScheduledAlertCheck({ now, getQuote });
         if (result.ran) fetches.push({ minute, quotes: result.symbolsChecked.length });
